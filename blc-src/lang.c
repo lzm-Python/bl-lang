@@ -111,7 +111,7 @@ static void emit_runner(Buf *b, const char *ext) {
         bs(b, "        remove(path);\n        return 1;\n    }\n");
     } else {
         bs(b, "    if (system(\"java -version >nul 2>nul\") == 0)\n");
-        bs(b, "        snprintf(cmd, sizeof(cmd), \"java \\\"%s\\\"\", path);\n");
+        bs(b, "        snprintf(cmd, sizeof(cmd), \"java -Dstdout.encoding=GBK -Dfile.encoding=GBK \\\"%s\\\"\", path);\n");
         bs(b, "    else {\n");
         bs(b, "        printf(\"本机没装 JDK，跑不起来（要 JDK 11 以上）。装一个：winget install Microsoft.OpenJDK.21\\n\");\n");
         bs(b, "        remove(path);\n        return 1;\n    }\n");
