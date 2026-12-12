@@ -15,8 +15,23 @@
 /* 代码生成，实现在 codegen.c */
 char *blc_gen(Node *prog);
 /* 多语言入口，实现在 lang.c */
-int lang_build(const char *cc, const char *src, const char *exe, const char *ext);
+int lang_build(const char *cc, const char *src, const char *exe, const char *ext,
+               const char *self, const char *rtroot, int bundle, const char *javac);
 int lang_ext(const char *src, char *out, int cap);
+/* 自嵌入打包 / 应用自检，实现在 pack.c */
+int pack_run_if_app(const char *self, int argc, char **argv);
+
+/* 自己这份 exe 的完整路径 */
+static int self_path(char *out, int cap) {
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, out, (DWORD)cap);
+    if (n == 0 || n >= (DWORD)cap) return 0;
+    return 1;
+#else
+    snprintf(out, (size_t)cap, "%s", "blc");
+    return 1;
+#endif
+}
 
 static char *read_file(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -101,16 +116,30 @@ static int find_cc(char *out, int cap) {
 
 static void usage(void) {
     printf("B.L. 编译器 %s\n", BL_VERSION);
-    printf("一个入口吃五种语言：.bl 自己编，.c 直通 gcc，.py/.js/.java 打成启动器\n\n");
+#if BL_STAGE == 1
+    printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython 运行时打包\n\n");
+#elif BL_STAGE == 2
+    printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython，.js 带 QuickJS 引擎\n\n");
+#else
+    printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython，.js 带 QuickJS，.java 走 javac\n\n");
+#endif
     printf("用法：\n");
     printf("  blc 程序.bl            直接生成 程序.exe\n");
     printf("  blc 程序.c             交给 gcc 编成 程序.exe\n");
-    printf("  blc 程序.py            打包成 程序.exe（跑的时候要本机有 Python）\n");
-    printf("  blc 程序.js            打包成 程序.exe（跑的时候要本机有 Node.js）\n");
-    printf("  blc 程序.java          打包成 程序.exe（跑的时候要本机有 JDK 11 以上）\n");
+    printf("  blc 程序.py            生成 程序.exe，CPython 打进包里，别人不装 Python 也能跑\n");
+#if BL_STAGE >= 2
+    printf("  blc 程序.js            生成 程序.exe，QuickJS 引擎在里面，不装 Node 也能跑\n");
+#endif
+#if BL_STAGE >= 3
+    printf("  blc 程序.java          生成 程序.exe，跑的时候要 JDK 11+\n");
+    printf("  blc 程序.java -b       把最小 JRE 也打进 exe，别人不装 JDK 也能跑（文件大）\n");
+#endif
     printf("  blc 程序.bl -c         只生成 C 源码\n");
     printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
     printf("  blc 程序.bl --cc 路径  指定 gcc\n");
+#if BL_STAGE >= 3
+    printf("  blc 程序.java --javac 路径  指定 javac\n");
+#endif
 }
 
 int main(int argc, char **argv) {
@@ -125,11 +154,33 @@ int main(int argc, char **argv) {
     Node *prog;
     char *c;
     int only_c = 0;
+    int bundle = 0;
+    const char *javac = "javac";
+    char self[1200];
+    char rtroot[1200];
     int i;
 
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
 #endif
+
+    /* 先看自己是不是被打成应用了：尾巴里有尾标就直接跑，不进编译器流程 */
+    if (!self_path(self, sizeof(self))) snprintf(self, sizeof(self), "%s", "blc.exe");
+    {
+        int apprc = pack_run_if_app(self, argc, argv);
+        if (apprc >= 0) return apprc;
+    }
+
+    dir_of(self, rtroot, sizeof(rtroot));
+    {
+        char probe[1400];
+        snprintf(probe, sizeof(probe), "%s\\runtime", rtroot);
+        if (!exists(probe)) {
+            /* blc.exe 被挪到别处时，退一步去 blc-src 旁边找 */
+            snprintf(probe, sizeof(probe), "%s\\blc-src\\runtime", rtroot);
+            if (exists(probe)) snprintf(rtroot, sizeof(rtroot), "%s\\blc-src", rtroot);
+        }
+    }
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -146,6 +197,10 @@ int main(int argc, char **argv) {
             cc = argv[++i];
         } else if (strcmp(argv[i], "--rt") == 0 && i + 1 < argc) {
             rt = argv[++i];
+        } else if (strcmp(argv[i], "-b") == 0 || strcmp(argv[i], "--bundle") == 0) {
+            bundle = 1;
+        } else if (strcmp(argv[i], "--javac") == 0 && i + 1 < argc) {
+            javac = argv[++i];
         } else if (argv[i][0] != '-') {
             src_path = argv[i];
         }
@@ -155,6 +210,7 @@ int main(int argc, char **argv) {
         usage();
         return 1;
     }
+    if (rt) snprintf(rtroot, sizeof(rtroot), "%s", rt);
 
     /* 不是 .bl 的，交给多语言入口：.c 直通 gcc，.py/.js/.java 打成启动器 */
     {
@@ -174,7 +230,7 @@ int main(int argc, char **argv) {
                 char found[600];
                 if (find_cc(found, sizeof(found))) cc = xstrdup2(found);
             }
-            return lang_build(cc, src_path, wexe, ext);
+            return lang_build(cc, src_path, wexe, ext, self, rtroot, bundle, javac);
         }
     }
 

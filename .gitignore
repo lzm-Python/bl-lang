@@ -1,0 +1,10 @@
+/*.exe
+/*.o
+/*.obj
+/out/
+/dist/
+/.gitrepo/
+/runtime/py3139/
+/runtime/jre21/
+/examples/*.exe
+/examples/*.c.tmp

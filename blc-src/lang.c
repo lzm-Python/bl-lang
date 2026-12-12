@@ -1,49 +1,22 @@
-/* 多语言入口（0.5.0 起）：B.L. 以外的 .c / .py / .js / .java
- * .c      直接交给 gcc，编成独立 exe（真编译，不依赖运行时）
- * .py/.js/.java  打包成启动器 exe，源码嵌在 exe 里，运行时调本机解释器
+/* 多语言入口（0.6.0 起）
+ * .c            直接交给 gcc，真编译
+ * .py           把 CPython 整套运行时打进 exe（0.6.0）
+ * .js           把 QuickJS 链进 exe 本体，源码追加在尾部（0.7.0）
+ * .java         javac 编 class，再打成 exe（0.8.0）
  */
 
 #include "bl.h"
-#include <stdarg.h>
+#include "pack.h"
 
-/* 一个小字符串缓冲，codegen.c 里的那两个是 static 的，这里自己带一份 */
-typedef struct {
-    char *p;
-    int n;
-    int cap;
-} Buf;
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
-static void bgrow(Buf *b, int add) {
-    if (b->n + add + 1 > b->cap) {
-        int nc = b->cap ? b->cap * 2 : 4096;
-        while (nc < b->n + add + 1) nc *= 2;
-        b->p = xrealloc(b->p, (size_t)nc);
-        b->cap = nc;
-    }
-}
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-static void bs(Buf *b, const char *s) {
-    int n = (int)strlen(s);
-    bgrow(b, n);
-    memcpy(b->p + b->n, s, (size_t)n);
-    b->n += n;
-    b->p[b->n] = 0;
-}
-
-static void bf(Buf *b, const char *fmt, ...) {
-    char tmp[2048];
-    int n;
-    va_list ap;
-    va_start(ap, fmt);
-    n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
-    va_end(ap);
-    if (n < 0) return;
-    if (n >= (int)sizeof(tmp)) n = (int)sizeof(tmp) - 1;
-    bgrow(b, n);
-    memcpy(b->p + b->n, tmp, (size_t)n);
-    b->n += n;
-    b->p[b->n] = 0;
-}
+#define MAX_ITEM 4096
 
 static char *read_all(const char *path) {
     FILE *f = fopen(path, "rb");
@@ -61,18 +34,70 @@ static char *read_all(const char *path) {
     return p;
 }
 
-static void ext_of(const char *path, char *out, int cap) {
-    const char *dot = strrchr(path, '.');
-    int i = 0;
-    out[0] = 0;
-    if (!dot) return;
-    dot++;
-    while (*dot && i < cap - 1) {
-        char c = *dot++;
-        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
-        out[i++] = c;
-    }
-    out[i] = 0;
+static int has_file(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static void write_tmp(const char *path, const char *data, long n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(data, 1, (size_t)n, f);
+    fclose(f);
+}
+
+static void join(char *out, size_t cap, const char *a, const char *b) {
+    if (b && b[0]) snprintf(out, cap, "%s\\%s", a, b);
+    else snprintf(out, cap, "%s", a);
+}
+
+static void mkdir1(const char *p) {
+#ifdef _WIN32
+    CreateDirectoryA(p, NULL);
+#else
+    (void)p;
+#endif
+}
+
+static int copy_tree_collect(const char *dir, const char *prefix,
+                             char **names, char **paths, int *n, int max) {
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+    char pat[1200];
+    snprintf(pat, sizeof(pat), "%s\\*", dir);
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        char full[1200], nm[400];
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (fd.cFileName[0] == '.') continue;
+            snprintf(full, sizeof(full), "%s\\%s", dir, fd.cFileName);
+            snprintf(nm, sizeof(nm), "%s%s/", prefix, fd.cFileName);
+            copy_tree_collect(full, nm, names, paths, n, max);
+        } else {
+            snprintf(full, sizeof(full), "%s\\%s", dir, fd.cFileName);
+            snprintf(nm, sizeof(nm), "%s%s", prefix, fd.cFileName);
+            if (*n < max) {
+                names[*n] = xstrdup2(nm);
+                paths[*n] = xstrdup2(full);
+                (*n)++;
+            }
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return 1;
+#else
+    (void)dir; (void)prefix; (void)names; (void)paths; (void)n; (void)max;
+    return 0;
+#endif
+}
+
+static void list_free(char **a, int n) {
+    int i;
+    for (i = 0; i < n; i++) free(a[i]);
 }
 
 static void quote_cc(const char *cc, char *out, int cap) {
@@ -80,7 +105,8 @@ static void quote_cc(const char *cc, char *out, int cap) {
     else snprintf(out, (size_t)cap, "%s", cc);
 }
 
-/* .c：直接调 gcc */
+/* ---------------- .c ---------------- */
+
 static int lang_c(const char *cc, const char *src, const char *exe) {
     char cmd[3000], ccq[600];
     quote_cc(cc, ccq, sizeof(ccq));
@@ -93,110 +119,213 @@ static int lang_c(const char *cc, const char *src, const char *exe) {
     return 0;
 }
 
-/* 运行时那几行，按语言分开写 */
-static void emit_runner(Buf *b, const char *ext) {
-    if (strcmp(ext, "py") == 0) {
-        bs(b, "    if (system(\"python --version >nul 2>nul\") == 0)\n");
-        bs(b, "        snprintf(cmd, sizeof(cmd), \"python -X utf8 \\\"%s\\\"\", path);\n");
-        bs(b, "    else if (system(\"py -3 --version >nul 2>nul\") == 0)\n");
-        bs(b, "        snprintf(cmd, sizeof(cmd), \"py -3 \\\"%s\\\"\", path);\n");
-        bs(b, "    else {\n");
-        bs(b, "        printf(\"本机没装 Python，跑不起来。装一个：winget install Python.Python.3.13\\n\");\n");
-        bs(b, "        remove(path);\n        return 1;\n    }\n");
-    } else if (strcmp(ext, "js") == 0) {
-        bs(b, "    if (system(\"node --version >nul 2>nul\") == 0)\n");
-        bs(b, "        snprintf(cmd, sizeof(cmd), \"node \\\"%s\\\"\", path);\n");
-        bs(b, "    else {\n");
-        bs(b, "        printf(\"本机没装 Node.js，跑不起来。装一个：winget install OpenJS.NodeJS\\n\");\n");
-        bs(b, "        remove(path);\n        return 1;\n    }\n");
-    } else {
-        bs(b, "    if (system(\"java -version >nul 2>nul\") == 0)\n");
-        bs(b, "        snprintf(cmd, sizeof(cmd), \"java -Dstdout.encoding=GBK -Dfile.encoding=GBK \\\"%s\\\"\", path);\n");
-        bs(b, "    else {\n");
-        bs(b, "        printf(\"本机没装 JDK，跑不起来（要 JDK 11 以上）。装一个：winget install Microsoft.OpenJDK.21\\n\");\n");
-        bs(b, "        remove(path);\n        return 1;\n    }\n");
+/* ---------------- .py：CPython 打进去 ---------------- */
+
+static int lang_py(const char *self, const char *src, const char *exe, const char *rtroot) {
+    char pyexe[1200], pyapp[1200], mainpy[1200];
+    char *names[MAX_ITEM], *paths[MAX_ITEM];
+    int n = 0, rc, i;
+    char *code;
+    static const char *need[] = {
+        "python.exe", "python.exe",
+        "python313.dll", "python313.dll",
+        "python313.zip", "python313.zip",
+        "vcruntime140.dll", "vcruntime140.dll",
+        "vcruntime140_1.dll", "vcruntime140_1.dll",
+        "python313._pth", "python313._pth"
+    };
+
+    join(pyapp, sizeof(pyapp), rtroot, "runtime\\py3139");
+    join(pyexe, sizeof(pyexe), pyapp, "python.exe");
+    if (!has_file(pyexe)) {
+        fprintf(stderr, "缺 CPython 运行时：%s\n", pyapp);
+        fprintf(stderr, "发行包里应该有 runtime\\py3139 这个目录，少了就重下一份\n");
+        return 1;
     }
+
+    for (i = 0; i < 6; i++) {
+        char full[1200];
+        join(full, sizeof(full), pyapp, need[i * 2]);
+        if (!has_file(full)) {
+            fprintf(stderr, "运行时缺文件：%s\n", full);
+            return 1;
+        }
+        names[n] = xstrdup2(need[i * 2]);
+        paths[n] = xstrdup2(full);
+        n++;
+    }
+
+    code = read_all(src);
+    if (!code) {
+        fprintf(stderr, "打不开：%s\n", src);
+        return 1;
+    }
+    snprintf(mainpy, sizeof(mainpy), "%s.main.py", exe);
+    write_tmp(mainpy, code, (long)strlen(code));
+    names[n] = xstrdup2("main.py");
+    paths[n] = xstrdup2(mainpy);
+    n++;
+
+    rc = pack_build(self, exe, PK_PY, (const char **)names, (const char **)paths, n);
+
+    list_free(names, n);
+    list_free(paths, n);
+    free(code);
+    remove(mainpy);
+    if (rc == 0) printf("  → 这个 exe 里带着 CPython 3.13，别人机器上不装 Python 也能跑\n");
+    return rc;
 }
 
-/* .py / .js / .java：生成启动器 exe */
-static int lang_wrap(const char *cc, const char *src, const char *exe, const char *ext) {
-    char *code = read_all(src);
-    char cmd[3000], ccq[600];
-    char outc[700];
-    Buf b;
-    FILE *f;
-    long n, i;
+/* ---------------- .js：QuickJS 就在 exe 里 ---------------- */
+
+static int lang_js(const char *self, const char *src, const char *exe) {
+    char mainjs[1200];
+    char *names[2], *paths[2];
+    char *code;
     int rc;
 
+    code = read_all(src);
     if (!code) {
-        fprintf(stderr, "打不开文件：%s\n", src);
+        fprintf(stderr, "打不开：%s\n", src);
         return 1;
     }
-    n = (long)strlen(code);
+    snprintf(mainjs, sizeof(mainjs), "%s.main.js", exe);
+    write_tmp(mainjs, code, (long)strlen(code));
 
-    memset(&b, 0, sizeof(b));
-    bs(&b, "/* B.L. 打包出来的启动器，别手改 */\n");
-    bs(&b, "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <time.h>\n\n");
-    bs(&b, "static const unsigned char SRC[] = {");
-    for (i = 0; i < n; i++) {
-        bf(&b, "%s%s%d", (i == 0) ? "" : ",", (i % 16 == 0) ? "\n    " : " ",
-           (int)(unsigned char)code[i]);
-    }
-    bs(&b, "\n};\n");
-    bf(&b, "static const long SRCN = %ld;\n\n", n);
+    names[0] = xstrdup2("main.js");
+    paths[0] = xstrdup2(mainjs);
+    rc = pack_build(self, exe, PK_JS, (const char **)names, (const char **)paths, 1);
 
-    bs(&b, "int main(int argc, char **argv) {\n");
-    bs(&b, "    char path[600], cmd[1200];\n");
-    bs(&b, "    const char *tmp = getenv(\"TEMP\");\n");
-    bs(&b, "    FILE *f;\n");
-    bs(&b, "    int rc;\n");
-    bs(&b, "    (void)argc; (void)argv;\n");
-    bf(&b, "    const char *ext = \"%s\";\n", ext);
-    bs(&b, "    if (!tmp || !tmp[0]) tmp = getenv(\"TMP\");\n");
-    bs(&b, "    if (!tmp || !tmp[0]) tmp = \".\";\n");
-    bs(&b, "    snprintf(path, sizeof(path), \"%s\\\\blrun_%lu_%lu.%s\", tmp,\n");
-    bs(&b, "             (unsigned long)time(NULL), (unsigned long)clock(), ext);\n");
-    bs(&b, "    f = fopen(path, \"wb\");\n");
-    bs(&b, "    if (!f) { printf(\"临时文件都写不了，没法跑。\\n\"); return 1; }\n");
-    bs(&b, "    fwrite(SRC, 1, (size_t)SRCN, f);\n");
-    bs(&b, "    fclose(f);\n");
-    emit_runner(&b, ext);
-    bs(&b, "    rc = system(cmd);\n");
-    bs(&b, "    remove(path);\n");
-    bs(&b, "    return rc == 0 ? 0 : 1;\n}\n");
-
-    snprintf(outc, sizeof(outc), "%s.launch.c", exe);
-    f = fopen(outc, "wb");
-    if (!f) {
-        fprintf(stderr, "写不了文件：%s\n", outc);
-        return 1;
-    }
-    fwrite(b.p, 1, (size_t)b.n, f);
-    fclose(f);
-
-    quote_cc(cc, ccq, sizeof(ccq));
-    snprintf(cmd, sizeof(cmd), "%s -std=c99 -O2 \"%s\" -o \"%s\"", ccq, outc, exe);
-    rc = system(cmd);
-    if (rc != 0) {
-        fprintf(stderr, "启动器编译失败了，上面是 gcc 的报错\n");
-        return 1;
-    }
-    remove(outc);
-    printf("打包好了：%s（源码在 exe 里，跑的时候用本机的 %s）\n",
-           exe, strcmp(ext, "py") == 0 ? "Python" : strcmp(ext, "js") == 0 ? "Node.js" : "JDK");
-    return 0;
+    list_free(names, 1);
+    list_free(paths, 1);
+    free(code);
+    remove(mainjs);
+    if (rc == 0) printf("  → QuickJS 引擎链在 exe 里，不装 Node.js 也能跑\n");
+    return rc;
 }
 
-int lang_build(const char *cc, const char *src, const char *exe, const char *ext) {
+/* ---------------- .java ---------------- */
+
+static void base_of(const char *path, char *out, int cap) {
+    const char *dot = strrchr(path, '.');
+    const char *s1 = strrchr(path, '/');
+    const char *s2 = strrchr(path, '\\');
+    const char *s = s1 > s2 ? s1 : s2;
+    int n;
+    if (!dot || (s && dot < s)) {
+        snprintf(out, (size_t)cap, "%s", s ? s + 1 : path);
+        return;
+    }
+    n = (int)(dot - (s ? s + 1 : path));
+    if (n >= cap) n = cap - 1;
+    memcpy(out, s ? s + 1 : path, (size_t)n);
+    out[n] = 0;
+}
+
+static int lang_java(const char *self, const char *src, const char *exe,
+                     const char *rtroot, int bundle, const char *javac) {
+    char tmp[1200], classes[1300], cmd[3000];
+    char cls[400];
+    char *names[MAX_ITEM], *paths[MAX_ITEM];
+    int n = 0, rc, i;
+
+    base_of(src, cls, sizeof(cls));
+
+    snprintf(tmp, sizeof(tmp), "%s\\bl_java_%lu", getenv("TEMP") ? getenv("TEMP") : ".", (unsigned long)GetCurrentProcessId());
+    mkdir1(tmp);
+    join(classes, sizeof(classes), tmp, "classes");
+    mkdir1(classes);
+
+    {
+        char jq[600];
+        quote_cc(javac, jq, sizeof(jq));
+        snprintf(cmd, sizeof(cmd), "%s -encoding UTF-8 -d \"%s\" \"%s\"", jq, classes, src);
+        if (system(cmd) != 0) {
+            fprintf(stderr, "javac 编译失败了，上面是它的报错（要么代码有错，要么本机没装 JDK）\n");
+            return 1;
+        }
+    }
+
+    copy_tree_collect(classes, "classes/", names, paths, &n, MAX_ITEM);
+
+    if (bundle) {
+        char jre[1200], javaexe[1300];
+        join(jre, sizeof(jre), rtroot, "runtime\\jre21");
+        join(javaexe, sizeof(javaexe), jre, "bin\\java.exe");
+        if (!has_file(javaexe)) {
+            fprintf(stderr, "缺 JRE 运行时：%s\n", jre);
+            fprintf(stderr, "打 -b 需要在发行包的 runtime\\jre21 目录，缺了就去下完整版\n");
+            return 1;
+        }
+        copy_tree_collect(jre, "", names, paths, &n, MAX_ITEM);
+    }
+
+    /* 主类名塞成一项，跑的时候按它启动 */
+    {
+        char mainf[1200];
+        snprintf(mainf, sizeof(mainf), "%s\\_mainclass.txt", tmp);
+        write_tmp(mainf, cls, (long)strlen(cls));
+        names[n] = xstrdup2("_mainclass");
+        paths[n] = xstrdup2(mainf);
+        n++;
+    }
+
+    rc = pack_build(self, exe, bundle ? PK_JAVA_BUNDLE : PK_JAVA_SYS,
+                    (const char **)names, (const char **)paths, n);
+
+    for (i = 0; i < n; i++) {
+        free(names[i]);
+        free(paths[i]);
+    }
+    /* 清掉临时目录 */
+    {
+        char c[1400];
+        snprintf(c, sizeof(c), "cmd /c rmdir /s /q \"%s\" >nul 2>nul", tmp);
+        system(c);
+    }
+    if (rc == 0) {
+        if (bundle) printf("  → JRE 也打进 exe 了，别人机器上不装 JDK 也能跑（第一次启动要解包，慢几秒）\n");
+        else printf("  → 打出来的 exe 跑的时候要本机有 JDK 11+；想连 JRE 一起打，加 -b\n");
+    }
+    return rc;
+}
+
+/* ---------------- 入口 ---------------- */
+
+int lang_build(const char *cc, const char *src, const char *exe, const char *ext,
+               const char *self, const char *rtroot, int bundle, const char *javac) {
     if (strcmp(ext, "c") == 0) return lang_c(cc, src, exe);
-    if (strcmp(ext, "py") == 0 || strcmp(ext, "js") == 0 || strcmp(ext, "java") == 0)
-        return lang_wrap(cc, src, exe, ext);
+    if (strcmp(ext, "py") == 0) return lang_py(self, src, exe, rtroot);
+#if BL_STAGE >= 2
+    if (strcmp(ext, "js") == 0) return lang_js(self, src, exe);
+#endif
+#if BL_STAGE >= 3
+    if (strcmp(ext, "java") == 0) return lang_java(self, src, exe, rtroot, bundle, javac);
+#endif
+    if (strcmp(ext, "js") == 0) {
+        fprintf(stderr, "这个 blc 是 0.6.0 的，.js 要到 0.7.0 才支持\n");
+        return 1;
+    }
+    if (strcmp(ext, "java") == 0) {
+        fprintf(stderr, "这个 blc 还没到 0.8.0，.java 要到 0.8.0 才支持\n");
+        return 1;
+    }
     fprintf(stderr, "不认识的语言：.%s\n", ext);
     fprintf(stderr, "B.L. 编译器吃这些：.bl  .c  .py  .js  .java\n");
     return 1;
 }
 
 int lang_ext(const char *src, char *out, int cap) {
-    ext_of(src, out, cap);
+    const char *dot = strrchr(src, '.');
+    int i = 0;
+    out[0] = 0;
+    if (!dot) return 0;
+    dot++;
+    while (*dot && i < cap - 1) {
+        char c = *dot++;
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        out[i++] = c;
+    }
+    out[i] = 0;
     return out[0] != 0;
 }

@@ -10,7 +10,18 @@
 #include <string.h>
 #include <math.h>
 
-#define BL_VERSION "0.5.0"
+/* 版本按阶段切：1=0.6.0（只到 py）2=0.7.0（加 js）3=0.8.0（加 java） */
+#ifndef BL_STAGE
+#define BL_STAGE 3
+#endif
+
+#if BL_STAGE == 1
+#define BL_VERSION "0.6.0"
+#elif BL_STAGE == 2
+#define BL_VERSION "0.7.0"
+#else
+#define BL_VERSION "0.8.0"
+#endif
 
 /* ---------------- 值 ---------------- */
 
