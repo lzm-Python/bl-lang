@@ -1,0 +1,25 @@
+// 打印一百以内所有质数
+// 演示：函数、if/else、while、for、真假值
+
+func 是质数(n) {
+    if n < 2 {
+        return 假
+    }
+    let i = 2
+    while i * i <= n {
+        if n % i == 0 {
+            return 假
+        }
+        i = i + 1
+    }
+    return 真
+}
+
+let 个数 = 0
+for i in 范围(0, 100) {
+    if 是质数(i) {
+        印(i)
+        个数 = 个数 + 1
+    }
+}
+印("一百以内一共 " + 个数 + " 个质数")

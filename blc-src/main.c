@@ -1,0 +1,285 @@
+/* B.L. 编译器入口（blc）
+ * 用法：
+ *   blc 程序.bl            生成 程序.c，再调 gcc 编成 程序.exe
+ *   blc 程序.bl -c         只生成 C，不编译
+ *   blc 程序.bl -o 名字    指定输出文件名
+ *   blc 程序.bl --cc 路径  指定 gcc（默认用 PATH 里的）
+ */
+
+#include "bl.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+/* 代码生成，实现在 codegen.c */
+char *blc_gen(Node *prog);
+/* 多语言入口，实现在 lang.c */
+int lang_build(const char *cc, const char *src, const char *exe, const char *ext);
+int lang_ext(const char *src, char *out, int cap);
+
+static char *read_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    long n;
+    char *p;
+    size_t got;
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    p = xmalloc((size_t)n + 1);
+    got = fread(p, 1, (size_t)n, f);
+    p[got] = 0;
+    fclose(f);
+    return p;
+}
+
+/* 取目录部分，"a\b\c.exe" 得到 "a\b" */
+static void dir_of(const char *path, char *out, int cap) {
+    const char *s1 = strrchr(path, '/');
+    const char *s2 = strrchr(path, '\\');
+    const char *s = s1 > s2 ? s1 : s2;
+    int n;
+    if (!s) {
+        snprintf(out, (size_t)cap, ".");
+        return;
+    }
+    n = (int)(s - path);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, path, (size_t)n);
+    out[n] = 0;
+    if (n == 0) snprintf(out, (size_t)cap, ".");
+}
+
+/* 去掉扩展名，"a\b.bl" 得到 "a\b" */
+static void base_of(const char *path, char *out, int cap) {
+    const char *dot = strrchr(path, '.');
+    const char *s1 = strrchr(path, '/');
+    const char *s2 = strrchr(path, '\\');
+    const char *s = s1 > s2 ? s1 : s2;
+    int n;
+    if (!dot || (s && dot < s)) {
+        snprintf(out, (size_t)cap, "%s", path);
+        return;
+    }
+    n = (int)(dot - path);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, path, (size_t)n);
+    out[n] = 0;
+}
+
+static int exists(const char *p) {
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+/* PATH 里没 gcc 的时候，去常见的安装位置翻一翻（bat 脚本有更全的查找） */
+static int find_cc(char *out, int cap) {
+#ifdef _WIN32
+    const char *up = getenv("USERPROFILE");
+    char buf[600];
+    if (up && up[0]) {
+        snprintf(buf, sizeof(buf), "%s\\mingw64\\mingw64\\bin\\gcc.exe", up);
+        if (exists(buf)) { snprintf(out, (size_t)cap, "%s", buf); return 1; }
+    }
+    if (exists("C:\\mingw64\\mingw64\\bin\\gcc.exe")) {
+        snprintf(out, (size_t)cap, "%s", "C:\\mingw64\\mingw64\\bin\\gcc.exe");
+        return 1;
+    }
+    if (exists("C:\\msys64\\mingw64\\bin\\gcc.exe")) {
+        snprintf(out, (size_t)cap, "%s", "C:\\msys64\\mingw64\\bin\\gcc.exe");
+        return 1;
+    }
+#else
+    (void)out;
+    (void)cap;
+#endif
+    return 0;
+}
+
+static void usage(void) {
+    printf("B.L. 编译器 %s\n", BL_VERSION);
+    printf("一个入口吃五种语言：.bl 自己编，.c 直通 gcc，.py/.js/.java 打成启动器\n\n");
+    printf("用法：\n");
+    printf("  blc 程序.bl            直接生成 程序.exe\n");
+    printf("  blc 程序.c             交给 gcc 编成 程序.exe\n");
+    printf("  blc 程序.py            打包成 程序.exe（跑的时候要本机有 Python）\n");
+    printf("  blc 程序.js            打包成 程序.exe（跑的时候要本机有 Node.js）\n");
+    printf("  blc 程序.java          打包成 程序.exe（跑的时候要本机有 JDK 11 以上）\n");
+    printf("  blc 程序.bl -c         只生成 C 源码\n");
+    printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
+    printf("  blc 程序.bl --cc 路径  指定 gcc\n");
+}
+
+int main(int argc, char **argv) {
+    const char *src_path = NULL;
+    const char *out_name = NULL;
+    const char *cc = "gcc";
+    const char *rt = NULL;
+    char dir[512], base[512], cfile[600], exe[600];
+    char *src;
+    Tok *ts;
+    int nt = 0;
+    Node *prog;
+    char *c;
+    int only_c = 0;
+    int i;
+
+#ifdef _WIN32
+    SetConsoleOutputCP(65001);
+#endif
+
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
+            return 0;
+        } else if (strcmp(argv[i], "-v") == 0) {
+            printf("blc %s\n", BL_VERSION);
+            return 0;
+        } else if (strcmp(argv[i], "-c") == 0) {
+            only_c = 1;
+        } else if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
+            out_name = argv[++i];
+        } else if (strcmp(argv[i], "--cc") == 0 && i + 1 < argc) {
+            cc = argv[++i];
+        } else if (strcmp(argv[i], "--rt") == 0 && i + 1 < argc) {
+            rt = argv[++i];
+        } else if (argv[i][0] != '-') {
+            src_path = argv[i];
+        }
+    }
+
+    if (!src_path) {
+        usage();
+        return 1;
+    }
+
+    /* 不是 .bl 的，交给多语言入口：.c 直通 gcc，.py/.js/.java 打成启动器 */
+    {
+        char ext[16];
+        if (lang_ext(src_path, ext, sizeof(ext)) && strcmp(ext, "bl") != 0) {
+            char wbase[512];
+            char wexe[600];
+            base_of(src_path, wbase, sizeof(wbase));
+            if (out_name) snprintf(wexe, sizeof(wexe), "%s", out_name);
+            else
+#ifdef _WIN32
+                snprintf(wexe, sizeof(wexe), "%s.exe", wbase);
+#else
+                snprintf(wexe, sizeof(wexe), "%s", wbase);
+#endif
+            if (strcmp(cc, "gcc") == 0) {
+                char found[600];
+                if (find_cc(found, sizeof(found))) cc = xstrdup2(found);
+            }
+            return lang_build(cc, src_path, wexe, ext);
+        }
+    }
+
+    src = read_file(src_path);
+    if (!src) {
+        fprintf(stderr, "打不开文件：%s\n", src_path);
+        return 1;
+    }
+
+    ts = tokens(src, &nt);
+    if (g_err) {
+        fprintf(stderr, "错误：%s\n", g_msg);
+        return 1;
+    }
+    prog = parse_program(ts, nt);
+    if (g_err || !prog) {
+        fprintf(stderr, "错误：%s\n", g_msg);
+        return 1;
+    }
+
+    c = blc_gen(prog);
+    if (g_err || !c) {
+        fprintf(stderr, "错误：%s\n", g_msg[0] ? g_msg : "生成失败");
+        return 1;
+    }
+
+    dir_of(src_path, dir, sizeof(dir));
+    base_of(src_path, base, sizeof(base));
+    snprintf(cfile, sizeof(cfile), "%s.c", base);
+
+    {
+        FILE *f = fopen(cfile, "wb");
+        if (!f) {
+            fprintf(stderr, "写不了文件：%s\n", cfile);
+            return 1;
+        }
+        fwrite(c, 1, strlen(c), f);
+        fclose(f);
+    }
+    printf("生成了 C 源码：%s\n", cfile);
+
+    if (only_c) return 0;
+
+    /* 可执行文件名 */
+    if (out_name) {
+        snprintf(exe, sizeof(exe), "%s", out_name);
+    } else {
+#ifdef _WIN32
+        snprintf(exe, sizeof(exe), "%s.exe", base);
+#else
+        snprintf(exe, sizeof(exe), "%s", base);
+#endif
+    }
+
+    {
+        char rtdir[512];
+        char cmd[3000];
+        char ccq[600];
+        int rl;
+
+        if (strcmp(cc, "gcc") == 0) {
+            char found[600];
+            if (find_cc(found, sizeof(found))) cc = xstrdup2(found);
+        }
+        if (rt) snprintf(rtdir, sizeof(rtdir), "%s", rt);
+        else dir_of(argv[0], rtdir, sizeof(rtdir));
+        /* 去掉末尾的斜杠，不然会把后面的引号转义掉 */
+        rl = (int)strlen(rtdir);
+        while (rl > 1 && (rtdir[rl - 1] == '\\' || rtdir[rl - 1] == '/')) {
+            rtdir[rl - 1] = 0;
+            rl--;
+        }
+        /* blrt.c 不在 blc.exe 旁边（比如 blc.exe 被复制到项目根目录），
+           就退一步去 blc-src 里找 */
+        if (!rt) {
+            char t[700];
+            snprintf(t, sizeof(t), "%s/blrt.c", rtdir);
+            if (!exists(t) && rl > 0) {
+                char t2[800];
+                snprintf(t2, sizeof(t2), "%s/blc-src/blrt.c", rtdir);
+                if (exists(t2)) {
+                    char t3[520];
+                    snprintf(t3, sizeof(t3), "%s/blc-src", rtdir);
+                    snprintf(rtdir, sizeof(rtdir), "%.*s", (int)sizeof(rtdir) - 1, t3);
+                }
+            }
+        }
+
+        /* 路径里有空格才加引号；开头那个 token 千万别加引号，
+           不然 cmd 会把整条命令的引号对全打乱 */
+        if (strchr(cc, ' ') || strchr(cc, '\t')) {
+            snprintf(ccq, sizeof(ccq), "\"%s\"", cc);
+        } else {
+            snprintf(ccq, sizeof(ccq), "%s", cc);
+        }
+        snprintf(cmd, sizeof(cmd),
+                 "%s -std=c99 -O2 -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\"",
+                 ccq, rtdir, cfile, rtdir, exe);
+
+        if (system(cmd) != 0) {
+            fprintf(stderr, "gcc 编译失败了，上面是它的报错\n");
+            return 1;
+        }
+    }
+
+    printf("编好了：%s\n", exe);
+    return 0;
+}

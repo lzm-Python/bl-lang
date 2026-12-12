@@ -1,0 +1,675 @@
+/* B.L. 代码生成器
+ * 输入语法树，输出一份 C 源码字符串
+ * 生成出来的 C 只依赖 blrt.h / blrt.c，值语义跟解释器一致
+ *
+ * 几个约定：
+ *   全局变量  gv_名字
+ *   函数指针  gf_名字 / fn_名字
+ *   函数内变量 v_名字
+ *   中间结果   t1 t2 t3 ...
+ * 汉字变量名会被改写成 _uXXXX 形式，保证是合法的 C 标识符
+ */
+
+#include "bl.h"
+#include <stdarg.h>
+
+/* ---------------- 缓冲 ---------------- */
+
+typedef struct {
+    char *p;
+    int n;
+    int cap;
+} Buf;
+
+static void bgrow(Buf *b, int need) {
+    if (b->n + need + 1 > b->cap) {
+        int cap = b->cap ? b->cap : 256;
+        while (cap < b->n + need + 1) cap = cap * 2;
+        b->p = xrealloc(b->p, (size_t)cap);
+        b->cap = cap;
+    }
+}
+
+static void bs(Buf *b, const char *s) {
+    int n = (int)strlen(s);
+    bgrow(b, n);
+    memcpy(b->p + b->n, s, (size_t)n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+static void bf(Buf *b, const char *fmt, ...) {
+    char tmp[1024];
+    int n;
+    va_list ap;
+    va_start(ap, fmt);
+    n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof(tmp)) n = (int)sizeof(tmp) - 1;
+    bgrow(b, n);
+    memcpy(b->p + b->n, tmp, (size_t)n);
+    b->n += n;
+    b->p[b->n] = 0;
+}
+
+/* ---------------- 名字改写 ---------------- */
+
+/* 把任意名字换成 ASCII 标识符：字母数字下划线保留，其余字节写成 _uXX */
+static void mangle(const char *s, char *out, int cap) {
+    int i = 0, j = 0;
+    unsigned char c;
+    while (s[i] && j < cap - 5) {
+        c = (unsigned char)s[i];
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_') {
+            out[j++] = (char)c;
+        } else {
+            j += snprintf(out + j, (size_t)(cap - j), "_u%02x", c);
+        }
+        i++;
+    }
+    out[j] = 0;
+}
+
+/* 把一个字符串写成 C 字面量，非 ASCII 字节用 \xHH 转义 */
+static void cstr(Buf *b, const char *p, int n) {
+    int i;
+    char tmp[8];
+    bs(b, "\"");
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (c == '"') bs(b, "\\\"");
+        else if (c == '\\') bs(b, "\\\\");
+        else if (c == '\n') bs(b, "\\n");
+        else if (c == '\t') bs(b, "\\t");
+        else if (c == '\r') bs(b, "\\r");
+        else if (c >= 0x20 && c < 0x7F) {
+            tmp[0] = (char)c;
+            tmp[1] = 0;
+            bs(b, tmp);
+        } else {
+            snprintf(tmp, sizeof(tmp), "\\x%02X", c);
+            bs(b, tmp);
+            bs(b, "\"\"");      /* 防止后面的十六进制字符被吞进转义 */
+        }
+    }
+    bs(b, "\"");
+}
+
+/* ---------------- 全局表 ---------------- */
+
+typedef struct {
+    char *nm;
+    Node *nd;
+} GFn;
+
+static GFn *GF;
+static int NGF;
+static char **GV;
+static int NGV;
+
+static void add_fn(const char *nm, Node *nd) {
+    GF = xrealloc(GF, sizeof(GFn) * (size_t)(NGF + 1));
+    GF[NGF].nm = xstrdup2(nm);
+    GF[NGF].nd = nd;
+    NGF++;
+}
+
+static void add_gv(const char *nm) {
+    int i;
+    for (i = 0; i < NGV; i++)
+        if (strcmp(GV[i], nm) == 0) return;
+    GV = xrealloc(GV, sizeof(char *) * (size_t)(NGV + 1));
+    GV[NGV] = xstrdup2(nm);
+    NGV++;
+}
+
+static int is_native(const char *nm);
+
+/* 收集所有函数定义，顺便找全局变量名
+ * in_func 为真表示已经进了函数体，这时候的 let 都是局部变量，不算全局
+ */
+static void scan(Node *n, int in_func) {
+    int i;
+    if (!n) return;
+    if (n->k == N_FUNC) {
+        add_fn(n->name, n);
+        scan(n->b, 1);
+        return;
+    }
+    if (n->k == N_LET && !in_func) add_gv(n->name);
+    if (n->k == N_FOR && !in_func) add_gv(n->name);
+    scan(n->a, in_func);
+    scan(n->b, in_func);
+    scan(n->c, in_func);
+    for (i = 0; i < n->n; i++) scan(n->v[i], in_func);
+}
+
+/* 收集某个函数体内声明的变量（不进嵌套函数） */
+static void scan_locals(Node *n, char ***arr, int *cnt) {
+    int i;
+    if (!n) return;
+    if (n->k == N_FUNC) return;
+    if (n->k == N_LET) {
+        int j;
+        for (j = 0; j < *cnt; j++)
+            if (strcmp((*arr)[j], n->name) == 0) return;
+        *arr = xrealloc(*arr, sizeof(char *) * (size_t)(*cnt + 1));
+        (*arr)[*cnt] = xstrdup2(n->name);
+        (*cnt)++;
+        return;
+    }
+    if (n->k == N_FOR) {
+        int j;
+        for (j = 0; j < *cnt; j++)
+            if (strcmp((*arr)[j], n->name) == 0) goto body;
+        *arr = xrealloc(*arr, sizeof(char *) * (size_t)(*cnt + 1));
+        (*arr)[*cnt] = xstrdup2(n->name);
+        (*cnt)++;
+    }
+body:
+    scan_locals(n->a, arr, cnt);
+    scan_locals(n->b, arr, cnt);
+    scan_locals(n->c, arr, cnt);
+    for (i = 0; i < n->n; i++) scan_locals(n->v[i], arr, cnt);
+}
+
+/* 内置函数名表，用来把 印/print 变成 bl_getnative(...) */
+static const char *NATS[] = {
+    "印", "print", "读", "input", "长", "len", "范围", "range",
+    "追加", "push", "弹出", "pop", "数", "num", "字", "str",
+    "类型", "type", "绝对值", "abs", NULL
+};
+
+static int is_native(const char *nm) {
+    int i;
+    for (i = 0; NATS[i]; i++)
+        if (strcmp(NATS[i], nm) == 0) return 1;
+    return 0;
+}
+
+/* ---------------- 生成上下文 ---------------- */
+
+typedef struct {
+    Buf body;
+    int tmp;
+    char **loc;
+    int nloc;
+    char **par;
+    int npar;
+    char **live;    /* 主程序里已经“执行到”的全局变量：内置函数被同名变量盖住要跟着算 */
+    int nlive;
+    int loop;
+    int inmain;
+    int ret_ok;
+} Fx;
+
+static void tmpname(Fx *f, char *out) {
+    f->tmp++;
+    snprintf(out, 512, "t%d", f->tmp);
+}
+
+/* 主程序里走到一条 let / for 之后，这个名字才“生效”，跟解释器一致 */
+static void addlive(Fx *f, const char *nm) {
+    int i;
+    for (i = 0; i < f->nlive; i++)
+        if (strcmp(f->live[i], nm) == 0) return;
+    f->live = xrealloc(f->live, sizeof(char *) * (size_t)(f->nlive + 1));
+    f->live[f->nlive] = xstrdup2(nm);
+    f->nlive++;
+}
+
+/* 解析一个变量名，成功返回 1 并把 C 标识符写进 out */
+static int resolve(Fx *f, const char *nm, char *out) {
+    int i;
+    char m[500];
+    if (f->inmain) {
+        for (i = 0; i < f->nlive; i++)
+            if (strcmp(f->live[i], nm) == 0) {
+                mangle(nm, m, 500);
+                snprintf(out, 512, "gv_%s", m);
+                return 1;
+            }
+    } else {
+        for (i = 0; i < f->nloc; i++)
+            if (strcmp(f->loc[i], nm) == 0) {
+                mangle(nm, m, 500);
+                snprintf(out, 512, "v_%s", m);
+                return 1;
+            }
+        for (i = 0; i < f->npar; i++)
+            if (strcmp(f->par[i], nm) == 0) {
+                mangle(nm, m, 500);
+                snprintf(out, 512, "v_%s", m);
+                return 1;
+            }
+        for (i = 0; i < NGV; i++)
+            if (strcmp(GV[i], nm) == 0) {
+                mangle(nm, m, 500);
+                snprintf(out, 512, "gv_%s", m);
+                return 1;
+            }
+    }
+    for (i = 0; i < NGF; i++)
+        if (strcmp(GF[i].nm, nm) == 0) {
+            mangle(nm, m, 500);
+            snprintf(out, 512, "gf_%s", m);
+            return 1;
+        }
+    return 0;
+}
+
+static void gexpr(Fx *f, Node *n, char *out);
+static void gstmt(Fx *f, Node *s);
+
+static void gblock(Fx *f, Node *b) {
+    int i;
+    if (!b) return;
+    for (i = 0; i < b->n; i++) gstmt(f, b->v[i]);
+}
+
+/* ---------------- 语句 ---------------- */
+
+static void gstmt(Fx *f, Node *s) {
+    char a[512], b2[512], c[512];
+    int ln = s->ln;
+
+    if (g_err || !s) return;
+    bf(&f->body, "bl_ln = %d;\n", ln);
+
+    switch (s->k) {
+    case N_LET:
+    case N_SET: {
+        char nm[512];
+        gexpr(f, s->a, a);
+        if (s->k == N_LET && f->inmain) addlive(f, s->name);
+        if (!resolve(f, s->name, nm)) {
+            err_set(ln, "变量 %s 在这里看不到，先用 let 定义（编译版只能访问全局变量和自己函数里的变量）", s->name);
+            return;
+        }
+        bf(&f->body, "%s = %s;\n", nm, a);
+        break;
+    }
+
+    case N_SETIDX:
+        gexpr(f, s->a, a);
+        gexpr(f, s->b, b2);
+        gexpr(f, s->c, c);
+        bf(&f->body, "bl_setindex(%s, %s, %s, %d);\n", a, b2, c, ln);
+        break;
+
+    case N_EXPR:
+        gexpr(f, s->a, a);
+        bf(&f->body, "(void)%s;\n", a);
+        break;
+
+    case N_IF:
+        gexpr(f, s->a, a);
+        bf(&f->body, "if (bl_truth(%s)) {\n", a);
+        gblock(f, s->b);
+        if (s->c) {
+            bs(&f->body, "} else {\n");
+            if (s->c->k == N_BLOCK) gblock(f, s->c);
+            else gstmt(f, s->c);
+        }
+        bs(&f->body, "}\n");
+        break;
+
+    case N_WHILE:
+        bs(&f->body, "for (;;) {\n");
+        gexpr(f, s->a, a);
+        bf(&f->body, "if (!bl_truth(%s)) break;\n", a);
+        f->loop++;
+        gblock(f, s->b);
+        f->loop--;
+        bs(&f->body, "}\n");
+        break;
+
+    case N_FOR: {
+        char seq[32], i[24], cnt[24], nm[512];
+        gexpr(f, s->a, seq);
+        tmpname(f, i);
+        tmpname(f, cnt);
+        if (f->inmain) addlive(f, s->name);
+        if (!resolve(f, s->name, nm)) {
+            err_set(ln, "循环变量 %s 在这里看不到", s->name);
+            return;
+        }
+        bs(&f->body, "{\n");
+        bf(&f->body, "int %s = 0, %s = bl_iter_count(%s, %d);\n", i, cnt, seq, ln);
+        bf(&f->body, "for (; %s < %s; %s++) {\n", i, cnt, i);
+        bf(&f->body, "%s = bl_iter_at(%s, %s, %d);\n", nm, seq, i, ln);
+        f->loop++;
+        gblock(f, s->b);
+        f->loop--;
+        bs(&f->body, "}\n}\n");
+        break;
+    }
+
+    case N_FUNC:
+        break;      /* 函数都在文件开头统一生成，这里跳过 */
+
+    case N_RETURN:
+        if (!f->ret_ok) {
+            err_set(ln, "return 只能写在函数里面");
+            return;
+        }
+        if (s->a) {
+            gexpr(f, s->a, a);
+            bf(&f->body, "return %s;\n", a);
+        } else {
+            bs(&f->body, "return bl_null();\n");
+        }
+        break;
+
+    case N_BREAK:
+        if (f->loop <= 0) {
+            err_set(ln, "break 只能写在循环里面");
+            return;
+        }
+        bs(&f->body, "break;\n");
+        break;
+
+    case N_CONTINUE:
+        if (f->loop <= 0) {
+            err_set(ln, "continue 只能写在循环里面");
+            return;
+        }
+        bs(&f->body, "continue;\n");
+        break;
+
+    case N_BLOCK:
+        gblock(f, s);
+        break;
+
+    default:
+        err_set(ln, "内部错误：不认识的语句");
+        break;
+    }
+}
+
+/* ---------------- 表达式 ---------------- */
+
+static const char *bop_name(int op) {
+    switch (op) {
+    case OP_ADD: return "BOP_ADD";
+    case OP_SUB: return "BOP_SUB";
+    case OP_MUL: return "BOP_MUL";
+    case OP_DIV: return "BOP_DIV";
+    case OP_MOD: return "BOP_MOD";
+    case OP_EQ: return "BOP_EQ";
+    case OP_NE: return "BOP_NE";
+    case OP_LT: return "BOP_LT";
+    case OP_LE: return "BOP_LE";
+    case OP_GT: return "BOP_GT";
+    case OP_GE: return "BOP_GE";
+    case OP_NEG: return "BOP_NEG";
+    case OP_NOT: return "BOP_NOT";
+    }
+    return "BOP_ADD";
+}
+
+static void gexpr(Fx *f, Node *n, char *out) {
+    char a[512], b2[512], t[24];
+    int i;
+
+    if (g_err || !n) {
+        snprintf(out, 512, "bl_null()");
+        return;
+    }
+
+    switch (n->k) {
+    case N_NUM:
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_num(%.17g);\n", t, n->num);
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_STR:
+        tmpname(f, t);
+        bs(&f->body, "BVal ");
+        bs(&f->body, t);
+        bs(&f->body, " = bl_str(");
+        cstr(&f->body, n->name, (int)strlen(n->name));
+        bf(&f->body, ", %d);\n", (int)strlen(n->name));
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_NULL:
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_null();\n", t);
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_VAR: {
+        char nm[512];
+        if (resolve(f, n->name, nm)) {
+            snprintf(out, 512, "%s", nm);
+            return;
+        }
+        if (is_native(n->name)) {
+            tmpname(f, t);
+            bs(&f->body, "BVal ");
+            bs(&f->body, t);
+            bs(&f->body, " = bl_getnative(");
+            cstr(&f->body, n->name, (int)strlen(n->name));
+            bs(&f->body, ");\n");
+            snprintf(out, 512, "%s", t);
+            return;
+        }
+        if (f->inmain)
+            err_set(n->ln, "变量 %s 还没定义，先用 let 定义", n->name);
+        else
+            err_set(n->ln,
+                    "变量 %s 在这里看不到。编译版只认全局变量、自己参数和自己函数里的局部变量，"
+                    "不支持闭包（嵌套函数拿不到外层的局部变量）", n->name);
+        snprintf(out, 512, "bl_null()");
+        break;
+    }
+
+    case N_LIST:
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_newlist();\n", t);
+        for (i = 0; i < n->n; i++) {
+            gexpr(f, n->v[i], a);
+            bf(&f->body, "bl_list_add(%s, %s);\n", t, a);
+        }
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_UN:
+        gexpr(f, n->a, a);
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_un(%s, %s, %d);\n", t, bop_name(n->op), a, n->ln);
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_BIN:
+        if (n->op == OP_AND || n->op == OP_OR) {
+            gexpr(f, n->a, a);
+            tmpname(f, t);
+            bf(&f->body, "BVal %s;\n", t);
+            bf(&f->body, "if (%sbl_truth(%s)) {\n",
+               n->op == OP_OR ? "" : "!", a);
+            bf(&f->body, "%s = %s;\n", t, a);
+            bs(&f->body, "} else {\n");
+            gexpr(f, n->b, b2);
+            bf(&f->body, "%s = %s;\n", t, b2);
+            bs(&f->body, "}\n");
+            snprintf(out, 512, "%s", t);
+            break;
+        }
+        gexpr(f, n->a, a);
+        gexpr(f, n->b, b2);
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_op(%s, %s, %s, %d);\n", t, bop_name(n->op), a, b2, n->ln);
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_INDEX:
+        gexpr(f, n->a, a);
+        gexpr(f, n->b, b2);
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_index(%s, %s, %d);\n", t, a, b2, n->ln);
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_CALL: {
+        char fv[32], av[24];
+        gexpr(f, n->a, fv);
+        tmpname(f, av);
+        bf(&f->body, "BVal %s[%d];\n", av, n->n ? n->n : 1);
+        for (i = 0; i < n->n; i++) {
+            gexpr(f, n->v[i], a);
+            bf(&f->body, "%s[%d] = %s;\n", av, i, a);
+        }
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_call(%s, %s, %d, %d);\n", t, fv, av, n->n, n->ln);
+        snprintf(out, 512, "%s", t);
+        break;
+    }
+
+    default:
+        err_set(n->ln, "内部错误：这个表达式生成不了");
+        snprintf(out, 512, "bl_null()");
+        break;
+    }
+}
+
+/* ---------------- 输出整体 ---------------- */
+
+char *blc_gen(Node *prog) {
+    Buf gvars, protos, funcs, mainb;
+    int i, j;
+    char m[500];
+
+    GF = NULL;
+    NGF = 0;
+    GV = NULL;
+    NGV = 0;
+
+    memset(&gvars, 0, sizeof(gvars));
+    memset(&protos, 0, sizeof(protos));
+    memset(&funcs, 0, sizeof(funcs));
+    memset(&mainb, 0, sizeof(mainb));
+
+    scan(prog, 0);
+    if (g_err) return NULL;
+
+    /* 全局变量，零初始化正好是“空” */
+    for (i = 0; i < NGV; i++) {
+        mangle(GV[i], m, sizeof(m));
+        bf(&gvars, "static BVal gv_%s;\n", m);
+    }
+    for (i = 0; i < NGF; i++) {
+        mangle(GF[i].nm, m, sizeof(m));
+        bf(&gvars, "static BVal gf_%s;\n", m);
+    }
+
+    /* 函数原型 */
+    for (i = 0; i < NGF; i++) {
+        mangle(GF[i].nm, m, sizeof(m));
+        bf(&protos, "static BVal fn_%s(BVal *a, int n);\n", m);
+    }
+
+    /* 函数体 */
+    for (i = 0; i < NGF; i++) {
+        Node *fn = GF[i].nd;
+        Fx f;
+        char nm[400];
+        int k;
+
+        memset(&f, 0, sizeof(f));
+        f.ret_ok = 1;
+        scan_locals(fn->b, &f.loc, &f.nloc);
+        f.npar = fn->n;
+        f.par = xrealloc(NULL, sizeof(char *) * (size_t)(fn->n > 0 ? fn->n : 1));
+        for (k = 0; k < fn->n; k++) f.par[k] = fn->v[k]->name;
+        /* 参数名不能重复声明：把跟参数同名的局部变量剔掉 */
+        {
+            int p, q = 0;
+            for (p = 0; p < f.nloc; p++) {
+                int same = 0;
+                for (k = 0; k < fn->n; k++)
+                    if (strcmp(f.loc[p], fn->v[k]->name) == 0) same = 1;
+                if (!same) f.loc[q++] = f.loc[p];
+            }
+            f.nloc = q;
+        }
+        mangle(GF[i].nm, nm, sizeof(nm));
+
+        bf(&funcs, "static BVal fn_%s(BVal *a, int n) {\n", nm);
+        bs(&funcs, "    (void)n; (void)a;\n");
+        for (k = 0; k < fn->n; k++) {
+            char pm[400];
+            mangle(fn->v[k]->name, pm, sizeof(pm));
+            bf(&funcs, "    BVal v_%s = a[%d];\n", pm, k);
+        }
+        for (k = 0; k < f.nloc; k++) {
+            char lm[400];
+            mangle(f.loc[k], lm, sizeof(lm));
+            bf(&funcs, "    BVal v_%s = bl_null();\n", lm);
+        }
+        gblock(&f, fn->b);
+        bgrow(&funcs, f.body.n);
+        memcpy(funcs.p + funcs.n, f.body.p ? f.body.p : "", (size_t)f.body.n);
+        funcs.n += f.body.n;
+        funcs.p[funcs.n] = 0;
+        bs(&funcs, "    return bl_null();\n}\n\n");
+        if (g_err) return NULL;
+    }
+
+    /* 主函数：全局变量初始化 + 顶层语句 */
+    {
+        Fx f;
+        memset(&f, 0, sizeof(f));
+        f.inmain = 1;
+        f.ret_ok = 0;
+        gblock(&f, prog);
+        if (g_err) return NULL;
+
+        bs(&mainb, "int main(void) {\n");
+#ifdef _WIN32
+        bs(&mainb, "    SetConsoleOutputCP(65001);\n");
+        bs(&mainb, "    SetConsoleCP(65001);\n");
+#endif
+        bs(&mainb, "    bl_ln = 0;\n");
+        for (j = 0; j < NGF; j++) {
+            char fm[400];
+            mangle(GF[j].nm, fm, sizeof(fm));
+            bs(&mainb, "    ");
+            bs(&mainb, "gf_");
+            bs(&mainb, fm);
+            bs(&mainb, " = bl_makefunc(fn_");
+            bs(&mainb, fm);
+            bs(&mainb, ", ");
+            cstr(&mainb, GF[j].nm, (int)strlen(GF[j].nm));
+            bf(&mainb, ", %d);\n", GF[j].nd->n);
+        }
+        bgrow(&mainb, f.body.n);
+        memcpy(mainb.p + mainb.n, f.body.p ? f.body.p : "", (size_t)f.body.n);
+        mainb.n += f.body.n;
+        mainb.p[mainb.n] = 0;
+        bs(&mainb, "    return 0;\n}\n");
+    }
+
+    /* 拼成一份完整 C 文件 */
+    {
+        Buf out;
+        memset(&out, 0, sizeof(out));
+        bs(&out, "/* 这个文件由 B.L. 编译器自动生成，别手改，改 .bl 再重新编 */\n");
+        bs(&out, "#include \"blrt.h\"\n");
+#ifdef _WIN32
+        bs(&out, "#include <windows.h>\n");
+#endif
+        bs(&out, "\n");
+        if (gvars.p) bs(&out, gvars.p);
+        bs(&out, "\n");
+        if (protos.p) bs(&out, protos.p);
+        bs(&out, "\n");
+        if (funcs.p) bs(&out, funcs.p);
+        bs(&out, mainb.p ? mainb.p : "");
+        return out.p;
+    }
+}
