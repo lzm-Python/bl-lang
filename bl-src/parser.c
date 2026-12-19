@@ -231,6 +231,54 @@ static Node *stmt(void) {
         return n;
     }
 
+    if (t->k == K_TRY) {
+        adv();
+        n = node(N_TRY, ln);
+        n->a = block();                 /* 正常要跑的块 */
+        if (bad) return NULL;
+        /* 可选：catch 变量 块 */
+        {
+            int save = pos;
+            skipnl();
+            if (at(K_CATCH)) {
+                Tok *nm;
+                adv();
+                if (at(K_LP)) {
+                    adv();
+                    nm = want(K_NAME, "异常变量名");
+                    if (bad) return NULL;
+                    want(K_RP, "右括号 )");
+                } else {
+                    nm = want(K_NAME, "异常变量名");
+                }
+                if (bad) return NULL;
+                n->name = nm->s;
+                n->b = block();
+                if (bad) return NULL;
+            } else {
+                pos = save;
+            }
+        }
+        /* 可选：finally 块 */
+        {
+            int save = pos;
+            skipnl();
+            if (at(K_FINALLY)) {
+                adv();
+                n->c = block();
+                if (bad) return NULL;
+            } else {
+                pos = save;
+            }
+        }
+        if (!n->name && !n->c) {
+            err_set(ln, "尝试块后面要跟 捕获 或 最后，一个都没有就等于白写");
+            bad = 1;
+            return NULL;
+        }
+        return n;
+    }
+
     if (t->k == K_WHILE) {
         adv();
         n = node(N_WHILE, ln);

@@ -16,7 +16,7 @@
 /* 编译器版本按阶段切：
  * 1=0.6.0（只到 py）2=0.7.0（加 js）3=0.8.0（加 java）4=0.9.0（加 c++）
  * 5=0.10.0（加 rust/fortran/汇编/c#/vb/f#/go/html）6=1.0.0（收口版）
- * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数） */
+ * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常） */
 #ifndef BL_STAGE
 #define BL_STAGE 3
 #endif
@@ -33,12 +33,14 @@
 #define BL_VERSION "0.10.0"
 #elif BL_STAGE == 6
 #define BL_VERSION "1.0.0"
-#else
+#elif BL_STAGE == 7
 #define BL_VERSION "1.1.0"
+#else
+#define BL_VERSION "1.2.0"
 #endif
 
 /* 语言本体版本，跟编译器版本分开走 */
-#define BL_LANG_VERSION "0.2"
+#define BL_LANG_VERSION "0.3"
 
 /* ---------------- 值 ---------------- */
 
@@ -139,7 +141,7 @@ typedef enum {
     N_LIST, N_DICT, N_UN, N_BIN, N_CALL, N_INDEX, N_SLICE, N_METHOD,
     N_LET, N_SET, N_SETIDX, N_EXPR,
     N_IF, N_WHILE, N_FOR, N_FUNC,
-    N_RETURN, N_BREAK, N_CONTINUE, N_BLOCK
+    N_RETURN, N_BREAK, N_CONTINUE, N_BLOCK, N_TRY
 } NKind;
 
 /* 运算符编码 */
@@ -170,7 +172,8 @@ typedef enum {
     K_COMMA, K_SEMI, K_ASSIGN, K_COLON, K_DOT,
     K_LET, K_FUNC, K_IF, K_ELSE, K_WHILE, K_FOR, K_IN,
     K_RETURN, K_BREAK, K_CONTINUE, K_TRUE, K_FALSE, K_NULL,
-    K_AND, K_OR, K_NOT
+    K_AND, K_OR, K_NOT,
+    K_TRY, K_CATCH, K_FINALLY
 } KTag;
 
 struct Tok {
@@ -191,6 +194,7 @@ typedef enum {
 
 extern int g_err;
 extern char g_msg[520];
+extern int g_ln_now;        /* 正在执行的那一行，内置函数报错用 */
 void err_set(int ln, const char *fmt, ...);
 
 /* ---------------- 内存 ---------------- */

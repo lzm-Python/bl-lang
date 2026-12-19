@@ -6,8 +6,57 @@
 #include "blrt.h"
 #include <stdarg.h>
 #include <time.h>
+#include <wchar.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#else
+#include <unistd.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#endif
 
 int bl_ln = 0;
+
+/* ---------------- 异常 ---------------- */
+
+#define BL_TRY_MAX 64
+static jmp_buf g_jb[BL_TRY_MAX];
+static int g_jd = 0;
+static char g_jmsg[520];
+
+int bl_try_enter(void) {
+    if (g_jd >= BL_TRY_MAX) {
+        fflush(stdout);
+        fprintf(stderr, "错误：试 块嵌得太深了，最多 %d 层\n", BL_TRY_MAX);
+        exit(1);
+    }
+    g_jd++;
+    return g_jd;
+}
+
+jmp_buf *bl_try_buf(void) {
+    return &g_jb[g_jd - 1];
+}
+
+int bl_try_level(void) {
+    return g_jd;
+}
+
+void bl_try_leave(int level) {
+    g_jd = (level < 0) ? 0 : (level > BL_TRY_MAX ? BL_TRY_MAX : level);
+}
+
+const char *bl_try_msg(void) {
+    return g_jmsg;
+}
+
+static BStr *bl_text(BVal v, int quote);   /* 实现在下面 */
+
+void bl_rethrow(BVal v) {
+    BStr *t = bl_text(v, 0);
+    bl_fail(0, "%s", t->p);
+}
 
 /* ---------------- 报错 ---------------- */
 
@@ -17,6 +66,12 @@ void bl_fail(int ln, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(b, sizeof(b), fmt, ap);
     va_end(ap);
+    if (g_jd > 0) {
+        /* 有 试 块接着：把话存起来跳过去 */
+        snprintf(g_jmsg, sizeof(g_jmsg), "%s", b);
+        fflush(stdout);
+        longjmp(g_jb[g_jd - 1], 1);
+    }
     fflush(stdout);
     if (ln > 0)
         fprintf(stderr, "错误：第 %d 行：%s\n", ln, b);
@@ -1329,6 +1384,255 @@ static BVal n_format(BVal *a, int n) {
     return bl_str(b, bn);
 }
 
+/* ---------------- 文件 ---------------- */
+
+static FILE *blf_open(const char *path, const char *mode) {
+#ifdef _WIN32
+    wchar_t wp[1024], wm[16];
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, 1024) <= 0) return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, 16);
+    return _wfopen(wp, wm);
+#else
+    return fopen(path, mode);
+#endif
+}
+
+static char *read_all(const char *path, int *outn) {
+    FILE *f = blf_open(path, "rb");
+    long sz;
+    char *buf;
+    int n, i, j;
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return NULL; }
+    buf = m_alloc((size_t)sz + 1);
+    n = (int)fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (n < 0) n = 0;
+    buf[n] = 0;
+    for (i = 0, j = 0; i < n; i++) {
+        if (buf[i] == '\r' && i + 1 < n && buf[i + 1] == '\n') continue;
+        buf[j++] = buf[i];
+    }
+    buf[j] = 0;
+    *outn = j;
+    return buf;
+}
+
+static BVal n_readfile(BVal *a, int n) {
+    char *b;
+    int len = 0;
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "读文件()的第一个参数要是路径（字符串），这个是%s", bl_typename(a[0]));
+    b = read_all(a[0].u.s->p, &len);
+    if (!b) bl_fail(bl_ln, "打不开文件 %s（不存在，或者没有权限）", a[0].u.s->p);
+    return bl_str(b, len);
+}
+
+static BVal write_bytes(BVal *a, const char *mode, const char *who) {
+    FILE *f;
+    BStr *t;
+    int w;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "%s的第一个参数要是路径（字符串）", who);
+    t = bl_text(a[1], 0);
+    f = blf_open(a[0].u.s->p, mode);
+    if (!f) bl_fail(bl_ln, "%s打不开文件 %s（目录不存在，或者没权限）", who, a[0].u.s->p);
+    w = (int)fwrite(t->p, 1, (size_t)t->n, f);
+    fclose(f);
+    if (w != t->n) bl_fail(bl_ln, "%s只写进去 %d 个字节，本来要写 %d 个", who, w, t->n);
+    return bl_num(w);
+}
+
+static BVal n_writefile(BVal *a, int n) {
+    (void)n;
+    return write_bytes(a, "wb", "写文件() ");
+}
+
+static BVal n_appendfile(BVal *a, int n) {
+    (void)n;
+    return write_bytes(a, "ab", "追加文件() ");
+}
+
+static BVal n_readlines(BVal *a, int n) {
+    char *b;
+    int len = 0, i, st = 0;
+    BVal r;
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "读行()的第一个参数要是路径（字符串）");
+    b = read_all(a[0].u.s->p, &len);
+    if (!b) bl_fail(bl_ln, "打不开文件 %s（不存在，或者没有权限）", a[0].u.s->p);
+    r = bl_newlist();
+    for (i = 0; i <= len; i++) {
+        if (i == len || b[i] == '\n') {
+            if (i > st || i < len) bl_list_add(r, bl_str(b + st, i - st));
+            st = i + 1;
+        }
+    }
+    return r;
+}
+
+static BVal n_writelines(BVal *a, int n) {
+    FILE *f;
+    int i;
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "写行()的第一个参数要是路径（字符串）");
+    f = blf_open(a[0].u.s->p, "wb");
+    if (!f) bl_fail(bl_ln, "写行() 打不开文件 %s", a[0].u.s->p);
+    if (a[1].t == BT_LIST) {
+        for (i = 0; i < a[1].u.l->n; i++) {
+            BStr *t = bl_text(a[1].u.l->it[i], 0);
+            fwrite(t->p, 1, (size_t)t->n, f);
+            fputc('\n', f);
+        }
+        fclose(f);
+        return bl_num(a[1].u.l->n);
+    }
+    {
+        BStr *t = bl_text(a[1], 0);
+        fwrite(t->p, 1, (size_t)t->n, f);
+        fputc('\n', f);
+    }
+    fclose(f);
+    return bl_num(1);
+}
+
+static BVal n_exists(BVal *a, int n) {
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "存在()的参数要是路径（字符串）");
+#ifdef _WIN32
+    {
+        wchar_t wp[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, a[0].u.s->p, -1, wp, 1024) <= 0) return bl_num(0);
+        return bl_num(GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES ? 1 : 0);
+    }
+#else
+    return bl_num(access(a[0].u.s->p, 0) == 0 ? 1 : 0);
+#endif
+}
+
+static BVal n_filedel(BVal *a, int n) {
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "删除文件()的参数要是路径（字符串）");
+#ifdef _WIN32
+    {
+        wchar_t wp[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, a[0].u.s->p, -1, wp, 1024) <= 0) return bl_num(0);
+        return bl_num(_wremove(wp) == 0 ? 1 : 0);
+    }
+#else
+    return bl_num(remove(a[0].u.s->p) == 0 ? 1 : 0);
+#endif
+}
+
+static BVal n_filesize(BVal *a, int n) {
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "大小()的参数要是路径（字符串）");
+#ifdef _WIN32
+    {
+        wchar_t wp[1024];
+        WIN32_FILE_ATTRIBUTE_DATA d;
+        if (MultiByteToWideChar(CP_UTF8, 0, a[0].u.s->p, -1, wp, 1024) <= 0) return bl_num(-1);
+        if (!GetFileAttributesExW(wp, GetFileExInfoStandard, &d)) return bl_num(-1);
+        return bl_num((double)((unsigned long long)d.nFileSizeHigh << 32 | d.nFileSizeLow));
+    }
+#else
+    {
+        struct stat st;
+        if (stat(a[0].u.s->p, &st) != 0) return bl_num(-1);
+        return bl_num((double)st.st_size);
+    }
+#endif
+}
+
+static BVal n_listdir(BVal *a, int n) {
+    BVal r = bl_newlist();
+    const char *p;
+    (void)n;
+    if (a[0].t != BT_STR && a[0].t != BT_NULL) bl_fail(bl_ln, "目录()的参数要是路径（字符串）");
+    p = (a[0].t == BT_STR) ? a[0].u.s->p : ".";
+#ifdef _WIN32
+    {
+        wchar_t wp[1024], pat[1100];
+        WIN32_FIND_DATAW fd;
+        HANDLE h;
+        if (MultiByteToWideChar(CP_UTF8, 0, p, -1, wp, 1024) <= 0) return r;
+        wcscpy(pat, wp);
+        if (wcslen(pat) && pat[wcslen(pat) - 1] != L'\\' && pat[wcslen(pat) - 1] != L'/')
+            wcscat(pat, L"\\");
+        wcscat(pat, L"*");
+        h = FindFirstFileW(pat, &fd);
+        if (h == INVALID_HANDLE_VALUE) bl_fail(bl_ln, "打不开目录 %s", p);
+        do {
+            char u8[1024];
+            int k;
+            if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+            k = WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1, u8, 1024, NULL, NULL);
+            if (k > 0) bl_list_add(r, bl_str(u8, k - 1));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+#else
+    {
+        DIR *d = opendir(p);
+        struct dirent *de;
+        if (!d) bl_fail(bl_ln, "打不开目录 %s", p);
+        while ((de = readdir(d))) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            bl_list_add(r, bl_str(de->d_name, (int)strlen(de->d_name)));
+        }
+        closedir(d);
+    }
+#endif
+    return r;
+}
+
+static BVal n_mkdir(BVal *a, int n) {
+    (void)n;
+    if (a[0].t != BT_STR) bl_fail(bl_ln, "建目录()的参数要是路径（字符串）");
+#ifdef _WIN32
+    {
+        wchar_t wp[1024];
+        if (MultiByteToWideChar(CP_UTF8, 0, a[0].u.s->p, -1, wp, 1024) <= 0) return bl_num(0);
+        if (_wmkdir(wp) == 0) return bl_num(1);
+        return bl_num(GetFileAttributesW(wp) != INVALID_FILE_ATTRIBUTES ? 1 : 0);
+    }
+#else
+    if (mkdir(a[0].u.s->p, 0777) == 0) return bl_num(1);
+    return bl_num(1);
+#endif
+}
+
+static BVal n_cwd(BVal *a, int n) {
+    (void)a;
+    (void)n;
+#ifdef _WIN32
+    {
+        wchar_t wd[1024];
+        char u8[4096];
+        int k;
+        if (!_wgetcwd(wd, 1024)) return bl_str(".", 1);
+        k = WideCharToMultiByte(CP_UTF8, 0, wd, -1, u8, 4096, NULL, NULL);
+        return bl_str(u8, k > 0 ? k - 1 : 1);
+    }
+#else
+    {
+        char b[4096];
+        if (!getcwd(b, sizeof b)) return bl_str(".", 1);
+        return bl_str(b, (int)strlen(b));
+    }
+#endif
+}
+
+static BVal n_throw(BVal *a, int n) {
+    BStr *t;
+    if (n < 1) bl_fail(bl_ln, "抛() 要给它一句话，说明出了什么事");
+    t = bl_text(a[0], 0);
+    bl_fail(bl_ln, "%s", t->p);
+    return bl_null();
+}
+
 static BNat NAT[] = {
     {"印", n_print, 0, -1}, {"print", n_print, 0, -1},
     {"读", n_input, 0, 1}, {"input", n_input, 0, 1},
@@ -1380,6 +1684,18 @@ static BNat NAT[] = {
     {"清", n_clear, 1, 1}, {"clear", n_clear, 1, 1},
     {"复制", n_copy, 1, 1}, {"copy", n_copy, 1, 1},
     {"格式", n_format, 1, -1}, {"format", n_format, 1, -1},
+    {"读文件", n_readfile, 1, 1}, {"readfile", n_readfile, 1, 1},
+    {"写文件", n_writefile, 2, 2}, {"writefile", n_writefile, 2, 2},
+    {"追加文件", n_appendfile, 2, 2}, {"appendfile", n_appendfile, 2, 2},
+    {"读行", n_readlines, 1, 1}, {"readlines", n_readlines, 1, 1},
+    {"写行", n_writelines, 2, 2}, {"writelines", n_writelines, 2, 2},
+    {"存在", n_exists, 1, 1}, {"exists", n_exists, 1, 1},
+    {"删除文件", n_filedel, 1, 1}, {"deletefile", n_filedel, 1, 1},
+    {"大小", n_filesize, 1, 1}, {"filesize", n_filesize, 1, 1},
+    {"目录", n_listdir, 1, 1}, {"listdir", n_listdir, 1, 1},
+    {"建目录", n_mkdir, 1, 1}, {"mkdir", n_mkdir, 1, 1},
+    {"当前目录", n_cwd, 0, 0}, {"getcwd", n_cwd, 0, 0},
+    {"抛", n_throw, 1, 1}, {"throw", n_throw, 1, 1}, {"raise", n_throw, 1, 1},
     {NULL, NULL, 0, 0}
 };
 

@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <setjmp.h>
 
 typedef struct BVal BVal;
 typedef struct BStr BStr;
@@ -85,8 +86,16 @@ enum {
 /* 当前语句行号，编译器在每个语句前赋值，出错时用来报行号 */
 extern int bl_ln;
 
-/* 出错就打印并退出，跟解释器一致 */
+/* 出错就打印并退出，跟解释器一致；有 试 块在，就跳到捕获那里 */
 void bl_fail(int ln, const char *fmt, ...);
+
+/* 异常：试 块用。setjmp 必须在用到它的那个函数里展开，所以拆成两句 */
+int bl_try_enter(void);            /* 层数加一 */
+jmp_buf *bl_try_buf(void);         /* 当前层的跳转点，配合 setjmp 用 */
+const char *bl_try_msg(void);
+int bl_try_level(void);            /* 现在的嵌套层数，先存下来 */
+void bl_try_leave(int level);      /* 退回到存下来的层数，重复调用不要紧 */
+void bl_rethrow(BVal v);           /* 把异常继续往外抛 */
 
 /* 值构造 */
 BVal bl_null(void);

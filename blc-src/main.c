@@ -363,7 +363,7 @@ int main(int argc, char **argv) {
             snprintf(ccq, sizeof(ccq), "%s", cc);
         }
         snprintf(cmd, sizeof(cmd),
-                 "%s -std=c99 -O2 -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\"",
+                 "%s -std=c99 -O0 -I\"%s\" \"%s\" \"%s/blrt.c\" -o \"%s\"",
                  ccq, rtdir, cfile, rtdir, exe);
 
         if (system(cmd) != 0) {

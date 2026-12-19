@@ -139,6 +139,7 @@ static void scan(Node *n, int in_func) {
         return;
     }
     if (n->k == N_LET && !in_func) add_gv(n->name);
+    if (n->k == N_TRY && n->name && !in_func) add_gv(n->name);
     if (n->k == N_FOR && !in_func) {
         add_gv(n->name);
         if (n->name2) add_gv(n->name2);
@@ -162,6 +163,17 @@ static void scan_locals(Node *n, char ***arr, int *cnt) {
         (*arr)[*cnt] = xstrdup2(n->name);
         (*cnt)++;
         return;
+    }
+    if (n->k == N_TRY && n->name) {
+        int j, has;
+        has = 0;
+        for (j = 0; j < *cnt; j++)
+            if (strcmp((*arr)[j], n->name) == 0) has = 1;
+        if (!has) {
+            *arr = xrealloc(*arr, sizeof(char *) * (size_t)(*cnt + 1));
+            (*arr)[*cnt] = xstrdup2(n->name);
+            (*cnt)++;
+        }
     }
     if (n->k == N_FOR) {
         int j, has;
@@ -208,6 +220,13 @@ static int is_native(const char *nm) {
 /* ---------------- 生成上下文 ---------------- */
 
 typedef struct {
+    char lbl[24];   /* goto 落点 */
+    char rv[24];    /* 暂存返回值 / 待重抛的消息 */
+    char rf[24];    /* 有没有要返回 */
+    char th[24];    /* 有没有要往外重抛 */
+} TryCtx;
+
+typedef struct {
     Buf body;
     int tmp;
     char **loc;
@@ -219,6 +238,8 @@ typedef struct {
     int loop;
     int inmain;
     int ret_ok;
+    TryCtx tries[12];   /* 试 块嵌套，return 要先跑 最后 */
+    int ntry;
 } Fx;
 
 static void tmpname(Fx *f, char *out) {
@@ -384,11 +405,14 @@ static void gstmt(Fx *f, Node *s) {
             err_set(ln, "return 只能写在函数里面");
             return;
         }
-        if (s->a) {
-            gexpr(f, s->a, a);
-            bf(&f->body, "return %s;\n", a);
+        if (s->a) gexpr(f, s->a, a);
+        else strcpy(a, "bl_null()");
+        if (f->ntry > 0) {
+            /* 在 试 里面：先把值存起来，跳到收尾处跑完 最后 再真的返回 */
+            TryCtx *t = &f->tries[f->ntry - 1];
+            bf(&f->body, "%s = %s; %s = 1; goto %s;\n", t->rv, a, t->rf, t->lbl);
         } else {
-            bs(&f->body, "return bl_null();\n");
+            bf(&f->body, "return %s;\n", a);
         }
         break;
 
@@ -407,6 +431,66 @@ static void gstmt(Fx *f, Node *s) {
         }
         bs(&f->body, "continue;\n");
         break;
+
+    case N_TRY: {
+        char nm[512];
+        char lb[24];
+        TryCtx *t;
+        if (f->ntry >= 12) {
+            err_set(ln, "试 嵌得太深了，最多 12 层");
+            return;
+        }
+        t = &f->tries[f->ntry];
+        snprintf(t->lbl, sizeof t->lbl, "L_try%d", f->tmp);
+        snprintf(t->rv, sizeof t->rv, "rv_t%d", f->tmp);
+        snprintf(t->rf, sizeof t->rf, "rf_t%d", f->tmp);
+        snprintf(t->th, sizeof t->th, "th_t%d", f->tmp);
+        snprintf(lb, sizeof lb, "tv_t%d", f->tmp);
+        f->tmp++;
+        nm[0] = 0;
+        if (s->name) {
+            if (f->inmain) addlive(f, s->name);
+            if (!resolve(f, s->name, nm)) {
+                err_set(ln, "变量 %s 在这里看不到，先用 let 定义（编译版只能访问全局变量和自己函数里的变量）", s->name);
+                return;
+            }
+        }
+        bf(&f->body, "{\nBVal %s = bl_null();\nint %s = 0;\nint %s = 0;\nint %s = bl_try_level();\n",
+           t->rv, t->rf, t->th, lb);
+        bs(&f->body, "bl_try_enter();\n");
+        bs(&f->body, "if (setjmp(*bl_try_buf()) == 0) {\n");
+        f->ntry++;
+        gblock(f, s->a);
+        f->ntry--;
+        bf(&f->body, "bl_try_leave(%s);\n", lb);
+        bs(&f->body, "} else {\n");
+        bf(&f->body, "bl_try_leave(%s);\n", lb);
+        if (s->name) {
+            bf(&f->body, "%s = bl_str(bl_try_msg(), (int)strlen(bl_try_msg()));\n", nm);
+            f->ntry++;
+            gblock(f, s->b);
+            f->ntry--;
+        } else {
+            /* 没有 捕：先记下来，跑完 最后 再往外抛 */
+            bf(&f->body, "%s = bl_str(bl_try_msg(), (int)strlen(bl_try_msg()));\n", t->rv);
+            bf(&f->body, "%s = 1;\n", t->th);
+        }
+        bs(&f->body, "}\n");
+        bf(&f->body, "%s: ;\n", t->lbl);
+        bf(&f->body, "bl_try_leave(%s);\n", lb);
+        if (s->c) gblock(f, s->c);         /* 最后 不在 try 里，return 直接返回 */
+        if (!s->name) bf(&f->body, "if (%s) bl_rethrow(%s);\n", t->th, t->rv);
+        if (f->ret_ok) bf(&f->body, "if (%s) { ", t->rf);
+        if (f->ntry > 0) {
+            TryCtx *o = &f->tries[f->ntry - 1];
+            bf(&f->body, "%s = %s; %s = 1; goto %s; ", o->rv, t->rv, o->rf, o->lbl);
+        } else if (f->ret_ok) {
+            bf(&f->body, "return %s; ", t->rv);
+        }
+        if (f->ret_ok) bs(&f->body, "}\n");
+        bs(&f->body, "}\n");
+        break;
+    }
 
     case N_BLOCK:
         gblock(f, s);

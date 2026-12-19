@@ -14,18 +14,18 @@ static const struct {
     KTag k;
     int op;
 } KW[] = {
-    {"let", K_LET, 0},        {"设", K_LET, 0},
-    {"var", K_LET, 0},        {"变量", K_LET, 0},
-    {"func", K_FUNC, 0},      {"函", K_FUNC, 0},
-    {"def", K_FUNC, 0},       {"定义", K_FUNC, 0},
-    {"if", K_IF, 0},          {"若", K_IF, 0},
-    {"else", K_ELSE, 0},      {"否", K_ELSE, 0},
+    {"if", K_IF, 0},          {"若", K_IF, 0},          {"如果", K_IF, 0},
+    {"else", K_ELSE, 0},      {"否", K_ELSE, 0},        {"否则", K_ELSE, 0},
     {"while", K_WHILE, 0},    {"当", K_WHILE, 0},
     {"for", K_FOR, 0},        {"遍", K_FOR, 0},
-    {"in", K_IN, 0},          {"于", K_IN, 0},
-    {"return", K_RETURN, 0},  {"返", K_RETURN, 0},
-    {"break", K_BREAK, 0},    {"断", K_BREAK, 0},
-    {"continue", K_CONTINUE, 0}, {"续", K_CONTINUE, 0},
+    {"in", K_IN, 0},          {"于", K_IN, 0},          {"在", K_IN, 0},
+    {"return", K_RETURN, 0},  {"返", K_RETURN, 0},      {"返回", K_RETURN, 0},
+    {"break", K_BREAK, 0},    {"断", K_BREAK, 0},       {"中断", K_BREAK, 0},
+    {"continue", K_CONTINUE, 0}, {"续", K_CONTINUE, 0}, {"继续", K_CONTINUE, 0},
+    {"func", K_FUNC, 0},      {"函", K_FUNC, 0},        {"函数", K_FUNC, 0},
+    {"def", K_FUNC, 0},       {"定义", K_FUNC, 0},
+    {"let", K_LET, 0},        {"设", K_LET, 0},         {"让", K_LET, 0},
+    {"var", K_LET, 0},        {"变量", K_LET, 0},
     {"true", K_TRUE, 0},      {"真", K_TRUE, 0},
     {"false", K_FALSE, 0},    {"假", K_FALSE, 0},
     {"null", K_NULL, 0},      {"空", K_NULL, 0},
@@ -33,6 +33,9 @@ static const struct {
     {"and", K_AND, 0},        {"且", K_AND, 0},
     {"or", K_OR, 0},          {"或", K_OR, 0},
     {"not", K_NOT, 0},        {"非", K_NOT, 0},
+    {"try", K_TRY, 0},        {"试", K_TRY, 0},        {"尝试", K_TRY, 0},
+    {"catch", K_CATCH, 0},    {"捕", K_CATCH, 0},      {"捕获", K_CATCH, 0},
+    {"finally", K_FINALLY, 0}, {"终", K_FINALLY, 0},   {"最后", K_FINALLY, 0},
     {NULL, K_EOF, 0}
 };
 
