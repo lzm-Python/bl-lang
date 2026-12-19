@@ -125,7 +125,7 @@ static void usage(void) {
 #elif BL_STAGE == 4
     printf("这一版管：.bl 自己编，.c 直通 gcc，.cpp 直通 g++，.py 带 CPython，.js 带 QuickJS，.java 走 javac\n\n");
 #else
-    printf("这一版管：\n");
+    printf("这一版管（1.0）：\n");
     printf("  自己编   .bl\n");
     printf("  直通编译器 .c(gcc) .cpp(g++) .rs(rustc) .f90(gfortran) .asm(nasm+gcc)\n");
     printf("  直通 SDK   .cs .vb .fs（dotnet）  .go（go build）\n");
@@ -376,3 +376,4 @@ int main(int argc, char **argv) {
     if (g_tmpdir[0]) { remove(cfile); RemoveDirectoryA(g_tmpdir); }
     return 0;
 }
+
