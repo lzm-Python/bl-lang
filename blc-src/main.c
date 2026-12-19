@@ -120,12 +120,17 @@ static void usage(void) {
     printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython 运行时打包\n\n");
 #elif BL_STAGE == 2
     printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython，.js 带 QuickJS 引擎\n\n");
-#else
+#elif BL_STAGE == 3
     printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython，.js 带 QuickJS，.java 走 javac\n\n");
+#else
+    printf("这一版管：.bl 自己编，.c 直通 gcc，.cpp 直通 g++，.py 带 CPython，.js 带 QuickJS，.java 走 javac\n\n");
 #endif
     printf("用法：\n");
     printf("  blc 程序.bl            直接生成 程序.exe\n");
     printf("  blc 程序.c             交给 gcc 编成 程序.exe\n");
+#if BL_STAGE >= 4
+    printf("  blc 程序.cpp           交给 g++ 编成 程序.exe（C++17）\n");
+#endif
     printf("  blc 程序.py            生成 程序.exe，CPython 打进包里，别人不装 Python 也能跑\n");
 #if BL_STAGE >= 2
     printf("  blc 程序.js            生成 程序.exe，QuickJS 引擎在里面，不装 Node 也能跑\n");
@@ -158,6 +163,7 @@ int main(int argc, char **argv) {
     const char *javac = "javac";
     char self[1200];
     char rtroot[1200];
+    char g_tmpdir[600];
     int i;
 
 #ifdef _WIN32
@@ -259,7 +265,22 @@ int main(int argc, char **argv) {
 
     dir_of(src_path, dir, sizeof(dir));
     base_of(src_path, base, sizeof(base));
-    snprintf(cfile, sizeof(cfile), "%s.c", base);
+    {
+        const char *bv = strrchr(base, '\\');
+        const char *bv2 = strrchr(base, '/');
+        if (bv2 && (!bv || bv2 > bv)) bv = bv2;
+        bv = bv ? bv + 1 : base;
+        if (only_c) {
+            snprintf(cfile, sizeof(cfile), "%s.c", base);
+        } else {
+            char td[600];
+            snprintf(td, sizeof(td), "%s\\blc_t%d",
+                     getenv("TEMP") ? getenv("TEMP") : ".", (int)GetCurrentProcessId());
+            CreateDirectoryA(td, NULL);
+            snprintf(cfile, sizeof(cfile), "%s\\%s.c", td, bv);
+            snprintf(g_tmpdir, sizeof(g_tmpdir), "%s", td);
+        }
+    }
 
     {
         FILE *f = fopen(cfile, "wb");
@@ -337,5 +358,6 @@ int main(int argc, char **argv) {
     }
 
     printf("编好了：%s\n", exe);
+    if (g_tmpdir[0]) { remove(cfile); RemoveDirectoryA(g_tmpdir); }
     return 0;
 }

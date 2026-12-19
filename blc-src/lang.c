@@ -110,12 +110,54 @@ static void quote_cc(const char *cc, char *out, int cap) {
 static int lang_c(const char *cc, const char *src, const char *exe) {
     char cmd[3000], ccq[600];
     quote_cc(cc, ccq, sizeof(ccq));
-    snprintf(cmd, sizeof(cmd), "%s -std=c99 -O2 \"%s\" -o \"%s\"", ccq, src, exe);
+    snprintf(cmd, sizeof(cmd), "%s -std=c99 -O2 -static \"%s\" -o \"%s\"", ccq, src, exe);
     if (system(cmd) != 0) {
         fprintf(stderr, "gcc 编译失败了，上面是它的报错\n");
         return 1;
     }
     printf("编好了：%s\n", exe);
+    return 0;
+}
+
+/* ---------------- .cpp / .cc / .cxx：交给 g++ ---------------- */
+
+/* 从 gcc 的路径推出 g++，推不出来就让系统 PATH 找 */
+static void cxx_from_cc(const char *cc, char *out, int cap) {
+    const char *p;
+    char tail[600];
+    if (!cc || !cc[0]) {
+        snprintf(out, (size_t)cap, "%s", "g++");
+        return;
+    }
+    snprintf(out, (size_t)cap, "%s", cc);
+    p = strstr(out, "gcc");
+    if (!p) {
+        snprintf(out, (size_t)cap, "%s", "g++");
+        return;
+    }
+    snprintf(tail, sizeof(tail), "%s", p + 3);
+    out[p - out] = 0;
+    snprintf(out + strlen(out), (size_t)cap - strlen(out), "g++%s", tail);
+    if (!has_file(out)) snprintf(out, (size_t)cap, "%s", "g++");
+}
+
+static int lang_cpp(const char *cc, const char *src, const char *exe, const char *std_) {
+    char cmd[3000], cq[700];
+    char outq[700];
+    cxx_from_cc(cc, cq, sizeof(cq));
+    {
+        char quoted[700];
+        quote_cc(cq, quoted, sizeof(quoted));
+        snprintf(cq, sizeof(cq), "%s", quoted);
+    }
+    quote_cc(exe, outq, sizeof(outq));
+    snprintf(cmd, sizeof(cmd), "%s -std=%s -O2 -static \"%s\" -o %s", cq, std_, src, outq);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "g++ 编译失败了，上面是它的报错（要么代码有错，要么本机没装 g++）\n");
+        return 1;
+    }
+    printf("编好了：%s\n", exe);
+    printf("  → C++ 走 g++ 静态链接，libstdc++ 全塞进 exe，别人机器不装 MinGW 也能跑\n");
     return 0;
 }
 
@@ -302,6 +344,16 @@ int lang_build(const char *cc, const char *src, const char *exe, const char *ext
 #if BL_STAGE >= 3
     if (strcmp(ext, "java") == 0) return lang_java(self, src, exe, rtroot, bundle, javac);
 #endif
+#if BL_STAGE >= 4
+    if (strcmp(ext, "cpp") == 0 || strcmp(ext, "cc") == 0 ||
+        strcmp(ext, "cxx") == 0 || strcmp(ext, "c++") == 0)
+        return lang_cpp(cc, src, exe, "c++17");
+    if (strcmp(ext, "h") == 0 || strcmp(ext, "hpp") == 0 || strcmp(ext, "hxx") == 0) {
+        fprintf(stderr, ".%s 是头文件，单独编不出 exe。\n", ext);
+        fprintf(stderr, "把它的实现写在 .c / .cpp 里一起编，比如 blc 主程序.cpp\n");
+        return 1;
+    }
+#endif
     if (strcmp(ext, "js") == 0) {
         fprintf(stderr, "这个 blc 是 0.6.0 的，.js 要到 0.7.0 才支持\n");
         return 1;
@@ -310,8 +362,13 @@ int lang_build(const char *cc, const char *src, const char *exe, const char *ext
         fprintf(stderr, "这个 blc 还没到 0.8.0，.java 要到 0.8.0 才支持\n");
         return 1;
     }
+    if (strcmp(ext, "cpp") == 0 || strcmp(ext, "cc") == 0 ||
+        strcmp(ext, "cxx") == 0 || strcmp(ext, "c++") == 0) {
+        fprintf(stderr, "这个 blc 还没到 0.9.0，C++ 要到 0.9.0 才支持\n");
+        return 1;
+    }
     fprintf(stderr, "不认识的语言：.%s\n", ext);
-    fprintf(stderr, "B.L. 编译器吃这些：.bl  .c  .py  .js  .java\n");
+    fprintf(stderr, "B.L. 编译器吃这些：.bl  .c  .cpp  .py  .js  .java\n");
     return 1;
 }
 
@@ -329,3 +386,4 @@ int lang_ext(const char *src, char *out, int cap) {
     out[i] = 0;
     return out[0] != 0;
 }
+
