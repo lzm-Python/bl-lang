@@ -332,6 +332,307 @@ static int lang_java(const char *self, const char *src, const char *exe,
     return rc;
 }
 
+/* ---------------- 0.10.0：外挂编译器族 ----------------
+ * 这一批不做“自带运行时”，纯粹是找工具、拼参数、看产物，
+ * 因为 rustc/gfortran/nasm/dotnet/go 都能自己吐一个静态 exe。
+ */
+
+/* 找工具：先看给定候选路径，再让系统在 PATH 里搜 */
+static int find_tool(const char *name, const char *const *cands, char *out, int cap) {
+#ifdef _WIN32
+    int i;
+    char buf[1200];
+    if (cands) {
+        for (i = 0; cands[i]; i++) {
+            if (has_file(cands[i])) {
+                snprintf(out, (size_t)cap, "%s", cands[i]);
+                return 1;
+            }
+        }
+    }
+    if (SearchPathA(NULL, name, NULL, (DWORD)sizeof(buf), buf, NULL)) {
+        snprintf(out, (size_t)cap, "%s", buf);
+        return 1;
+    }
+    return 0;
+#else
+    (void)cands;
+    snprintf(out, (size_t)cap, "%s", name);
+    return 1;
+#endif
+}
+
+/* 从 gcc 的路径推出同目录下的另一个工具，gfortran、nasm 都这么找 */
+static int sibling_of(const char *cc, const char *tool, char *out, int cap) {
+    char buf[900];
+    char *p;
+    size_t keep;
+    if (!cc || !cc[0]) return 0;
+    snprintf(buf, sizeof(buf), "%s", cc);
+    p = strrchr(buf, '\\');
+    if (!p) p = strrchr(buf, '/');
+    if (!p) return 0;
+    keep = (size_t)(p - buf) + 1;
+    if (keep + strlen(tool) + 6 >= sizeof(buf)) return 0;
+    snprintf(buf + keep, sizeof(buf) - keep, "%s.exe", tool);
+    if (!has_file(buf)) return 0;
+    snprintf(out, (size_t)cap, "%s", buf);
+    return 1;
+}
+
+/* ---------------- .rs：交给 rustc ---------------- */
+
+static int lang_rust(const char *src, const char *exe) {
+    char rustc[900], cmd[3000], q[900];
+    char c1[900];
+    const char *up = getenv("USERPROFILE");
+    const char *cands[4];
+    int k = 0;
+
+    if (up && up[0]) {
+        snprintf(c1, sizeof(c1), "%s\\.cargo\\bin\\rustc.exe", up);
+        cands[k++] = c1;
+    }
+    cands[k++] = "D:\\QuiddreOS-build\\cargo\\bin\\rustc.exe";
+    cands[k] = NULL;
+
+    if (!find_tool("rustc", cands, rustc, sizeof(rustc))) {
+        fprintf(stderr, "找不到 rustc。装一个：winget install Rustlang.Rustup，或者去 https://rustup.rs\n");
+        return 1;
+    }
+    quote_cc(rustc, q, sizeof(q));
+    snprintf(cmd, sizeof(cmd), "%s -O --edition 2021 -o \"%s\" \"%s\"", q, exe, src);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "rustc 编译失败了，上面是它的报错\n");
+        return 1;
+    }
+    printf("编好了：%s\n", exe);
+    printf("  → Rust 产物把运行库全并进 exe，拷到别的 Windows 上直接跑\n");
+    return 0;
+}
+
+/* ---------------- .f90 等：交给 gfortran ---------------- */
+
+static int lang_fortran(const char *cc, const char *src, const char *exe) {
+    char gfort[900], cmd[3000], q[900];
+    const char *cands[3];
+
+    cands[0] = "C:\\mingw64\\mingw64\\bin\\gfortran.exe";
+    cands[1] = "C:\\msys64\\mingw64\\bin\\gfortran.exe";
+    cands[2] = NULL;
+    if (!sibling_of(cc, "gfortran", gfort, sizeof(gfort)) &&
+        !find_tool("gfortran", cands, gfort, sizeof(gfort))) {
+        fprintf(stderr, "找不到 gfortran。MinGW 装全套就带它，或者 winget install BrechtSanders.WinLibs.POSIX.UCRT\n");
+        return 1;
+    }
+    quote_cc(gfort, q, sizeof(q));
+    snprintf(cmd, sizeof(cmd), "%s -O2 -static -o \"%s\" \"%s\"", q, exe, src);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "gfortran 编译失败了，上面是它的报错\n");
+        return 1;
+    }
+    printf("编好了：%s\n", exe);
+    printf("  → gfortran -static，Fortran 运行库塞进 exe，别人不装 MinGW 也能跑\n");
+    return 0;
+}
+
+/* ---------------- .asm：nasm 出 .o，再用 gcc 链成 exe ---------------- */
+
+static int lang_asm(const char *cc, const char *src, const char *exe) {
+    char nasm[900], nq[900], gq[900], obj[800], td[700], cmd[3000];
+
+    if (!sibling_of(cc, "nasm", nasm, sizeof(nasm)) &&
+        !find_tool("nasm", NULL, nasm, sizeof(nasm))) {
+        fprintf(stderr, "找不到 nasm。装一个：winget install NASM.NASM\n");
+        return 1;
+    }
+    snprintf(td, sizeof(td), "%s\\bl_asm_%lu",
+             getenv("TEMP") ? getenv("TEMP") : ".", (unsigned long)GetCurrentProcessId());
+    mkdir1(td);
+    snprintf(obj, sizeof(obj), "%s\\prog.o", td);
+
+    quote_cc(nasm, nq, sizeof(nq));
+    snprintf(cmd, sizeof(cmd), "%s -f win64 \"%s\" -o \"%s\"", nq, src, obj);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "nasm 汇编失败了，上面是它的报错\n");
+        remove(obj);
+        RemoveDirectoryA(td);
+        return 1;
+    }
+    quote_cc(cc, gq, sizeof(gq));
+    snprintf(cmd, sizeof(cmd), "%s \"%s\" -o \"%s\" -static", gq, obj, exe);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "链接失败了，检查汇编里是不是写了 global main、调用约定对不对\n");
+        remove(obj);
+        RemoveDirectoryA(td);
+        return 1;
+    }
+    remove(obj);
+    RemoveDirectoryA(td);
+    printf("编好了：%s\n", exe);
+    printf("  → nasm 出 win64 目标文件，gcc 链接；入口按 main 找，printf 直接 extern 就行\n");
+    return 0;
+}
+
+/* ---------------- .cs / .vb / .fs：交给 dotnet ----------------
+ * 现场造一个最小工程，dotnet publish 成单文件（框架依赖版），
+ * 产物 exe 一个文件，目标机要装 .NET 8 运行时。
+ */
+
+static int lang_dotnet(const char *src, const char *exe, const char *ext) {
+    char dotnet[900], td[700], proj[800], sfile[800], outdir[800], outexe[800], cmd[3400];
+    const char *lang;
+    const char *cands[3];
+    FILE *f;
+
+    cands[0] = "C:\\Program Files\\dotnet\\dotnet.exe";
+    cands[1] = "C:\\Program Files (x86)\\dotnet\\dotnet.exe";
+    cands[2] = NULL;
+    if (!find_tool("dotnet", cands, dotnet, sizeof(dotnet))) {
+        fprintf(stderr, "找不到 dotnet。装 .NET 8 SDK：winget install Microsoft.DotNet.SDK.8\n");
+        return 1;
+    }
+
+    if (strcmp(ext, "vb") == 0) lang = "vb";
+    else if (strcmp(ext, "fs") == 0 || strcmp(ext, "fsx") == 0) lang = "fs";
+    else lang = "cs";
+
+    snprintf(td, sizeof(td), "%s\\bl_dotnet_%lu",
+             getenv("TEMP") ? getenv("TEMP") : ".", (unsigned long)GetCurrentProcessId());
+    mkdir1(td);
+    snprintf(proj, sizeof(proj), "%s\\app.%sproj", td, lang);
+    snprintf(sfile, sizeof(sfile), "%s\\Program.%s", td, lang);
+    snprintf(outdir, sizeof(outdir), "%s\\out", td);
+
+    /* 源文件改个名放进工程目录，编码照原样搬 */
+    {
+        char *code = read_all(src);
+        if (!code) {
+            fprintf(stderr, "打不开：%s\n", src);
+            return 1;
+        }
+        write_tmp(sfile, code, (long)strlen(code));
+        free(code);
+    }
+
+    f = fopen(proj, "wb");
+    if (!f) {
+        fprintf(stderr, "写不了：%s\n", proj);
+        return 1;
+    }
+    fprintf(f, "<Project Sdk=\"Microsoft.NET.Sdk\">\n  <PropertyGroup>\n");
+    fprintf(f, "    <OutputType>Exe</OutputType>\n    <TargetFramework>net8.0</TargetFramework>\n");
+    fprintf(f, "    <AssemblyName>blapp</AssemblyName>\n    <RootNamespace>blapp</RootNamespace>\n");
+    fprintf(f, "    <ImplicitUsings>enable</ImplicitUsings>\n    <Nullable>disable</Nullable>\n");
+    fprintf(f, "    <InvariantGlobalization>true</InvariantGlobalization>\n");
+    fprintf(f, "    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>\n");
+    fprintf(f, "  </PropertyGroup>\n");
+    if (strcmp(lang, "fs") == 0)
+        fprintf(f, "  <ItemGroup>\n    <Compile Include=\"Program.fs\" />\n  </ItemGroup>\n");
+    fprintf(f, "</Project>\n");
+    fclose(f);
+
+    {
+        char pq[900], oq[900], dq[900];
+        quote_cc(dotnet, dq, sizeof(dq));
+        quote_cc(proj, pq, sizeof(pq));
+        quote_cc(outdir, oq, sizeof(oq));
+        snprintf(cmd, sizeof(cmd),
+                 "set DOTNET_CLI_TELEMETRY_OPTOUT=1&& set DOTNET_NOLOGO=1&& %s publish %s "
+                 "-c Release -r win-x64 --self-contained false -p:PublishSingleFile=true "
+                 "-p:DebugType=none -v q --nologo -o %s",
+                 dq, pq, oq);
+    }
+    if (system(cmd) != 0) {
+        fprintf(stderr, "dotnet publish 失败了，上面是它的报错\n");
+        {
+            char c[900];
+            snprintf(c, sizeof(c), "cmd /c rmdir /s /q \"%s\" >nul 2>nul", td);
+            system(c);
+        }
+        return 1;
+    }
+
+    snprintf(outexe, sizeof(outexe), "%s\\blapp.exe", outdir);
+    if (!has_file(outexe)) {
+        fprintf(stderr, "dotnet 没吐出 blapp.exe，去 %s 看看\n", outdir);
+        return 1;
+    }
+#ifdef _WIN32
+    if (!CopyFileA(outexe, exe, FALSE)) {
+        fprintf(stderr, "拷不到 %s\n", exe);
+        return 1;
+    }
+#else
+    {
+        char *code = read_all(outexe);
+        if (code) { write_tmp(exe, code, (long)strlen(code)); free(code); }
+    }
+#endif
+    {
+        char c[900];
+        snprintf(c, sizeof(c), "cmd /c rmdir /s /q \"%s\" >nul 2>nul", td);
+        system(c);
+    }
+    printf("编好了：%s\n", exe);
+    printf("  → .NET 单文件产物，目标机要装 .NET 8 运行时（不是 SDK 也行）\n");
+    return 0;
+}
+
+/* ---------------- .go：交给 go build ---------------- */
+
+static int lang_go(const char *src, const char *exe) {
+    char go[900], cmd[3200], q[900];
+    const char *cands[4];
+
+    cands[0] = "C:\\Go\\bin\\go.exe";
+    cands[1] = "C:\\Program Files\\Go\\bin\\go.exe";
+    cands[2] = "D:\\Go\\bin\\go.exe";
+    cands[3] = NULL;
+    if (!find_tool("go", cands, go, sizeof(go))) {
+        fprintf(stderr, "找不到 go。装一个：winget install GoLang.Go\n");
+        return 1;
+    }
+    quote_cc(go, q, sizeof(q));
+    snprintf(cmd, sizeof(cmd), "%s build -ldflags \"-s -w\" -o \"%s\" \"%s\"", q, exe, src);
+    if (system(cmd) != 0) {
+        fprintf(stderr, "go build 失败了，上面是它的报错\n");
+        return 1;
+    }
+    printf("编好了：%s\n", exe);
+    printf("  → Go 产物是单独一个静态 exe，Go 运行时都编进去了\n");
+    return 0;
+}
+
+/* ---------------- .html：套一个 Web 外壳 ---------------- */
+
+static int lang_html(const char *self, const char *src, const char *exe, const char *rtroot) {
+    char stub[1200], stub2[1200];
+    char *names[1], *paths[1];
+    int rc;
+
+    join(stub, sizeof(stub), rtroot, "blhtml.exe");
+    if (!has_file(stub)) {
+        join(stub2, sizeof(stub2), rtroot, "htmlstub.exe");
+        if (has_file(stub2)) snprintf(stub, sizeof(stub), "%s", stub2);
+        else {
+            fprintf(stderr, "缺网页外壳：%s\n", stub);
+            fprintf(stderr, "安装目录里应该有 blhtml.exe（GUI 版外壳），少了就重装一份\n");
+            return 1;
+        }
+    }
+    names[0] = xstrdup2("index.html");
+    paths[0] = xstrdup2(src);
+    rc = pack_build(stub, exe, PK_HTML, (const char **)names, (const char **)paths, 1);
+    list_free(names, 1);
+    list_free(paths, 1);
+    if (rc == 0) {
+        printf("  → 双击是一个没有地址栏的应用窗口，用系统自带的 Edge 内核渲染\n");
+        printf("  → 网页内容全在 exe 里，不依赖外部文件；图片之类要用 data: 内嵌或外链\n");
+    }
+    return rc;
+}
+
 /* ---------------- 入口 ---------------- */
 
 int lang_build(const char *cc, const char *src, const char *exe, const char *ext,
@@ -354,6 +655,20 @@ int lang_build(const char *cc, const char *src, const char *exe, const char *ext
         return 1;
     }
 #endif
+#if BL_STAGE >= 5
+    if (strcmp(ext, "rs") == 0) return lang_rust(src, exe);
+    if (strcmp(ext, "f90") == 0 || strcmp(ext, "f95") == 0 || strcmp(ext, "f03") == 0 ||
+        strcmp(ext, "f08") == 0 || strcmp(ext, "f") == 0 || strcmp(ext, "for") == 0 ||
+        strcmp(ext, "ftn") == 0)
+        return lang_fortran(cc, src, exe);
+    if (strcmp(ext, "asm") == 0) return lang_asm(cc, src, exe);
+    if (strcmp(ext, "cs") == 0 || strcmp(ext, "vb") == 0 ||
+        strcmp(ext, "fs") == 0 || strcmp(ext, "fsx") == 0)
+        return lang_dotnet(src, exe, ext);
+    if (strcmp(ext, "go") == 0) return lang_go(src, exe);
+    if (strcmp(ext, "html") == 0 || strcmp(ext, "htm") == 0 || strcmp(ext, "xhtml") == 0)
+        return lang_html(self, src, exe, rtroot);
+#endif
     if (strcmp(ext, "js") == 0) {
         fprintf(stderr, "这个 blc 是 0.6.0 的，.js 要到 0.7.0 才支持\n");
         return 1;
@@ -367,8 +682,14 @@ int lang_build(const char *cc, const char *src, const char *exe, const char *ext
         fprintf(stderr, "这个 blc 还没到 0.9.0，C++ 要到 0.9.0 才支持\n");
         return 1;
     }
+    if (strcmp(ext, "rs") == 0 || strcmp(ext, "go") == 0 || strcmp(ext, "cs") == 0 ||
+        strcmp(ext, "vb") == 0 || strcmp(ext, "fs") == 0 || strcmp(ext, "asm") == 0 ||
+        strcmp(ext, "f90") == 0 || strcmp(ext, "html") == 0) {
+        fprintf(stderr, "这个 blc 还没到 0.10.0，.%s 要到 0.10.0 才支持\n", ext);
+        return 1;
+    }
     fprintf(stderr, "不认识的语言：.%s\n", ext);
-    fprintf(stderr, "B.L. 编译器吃这些：.bl  .c  .cpp  .py  .js  .java\n");
+    fprintf(stderr, "B.L. 编译器吃这些：.bl .c .cpp .py .js .java .rs .f90 .asm .cs .vb .fs .go .html\n");
     return 1;
 }
 

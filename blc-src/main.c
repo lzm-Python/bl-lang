@@ -122,8 +122,15 @@ static void usage(void) {
     printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython，.js 带 QuickJS 引擎\n\n");
 #elif BL_STAGE == 3
     printf("这一版管：.bl 自己编，.c 直通 gcc，.py 带 CPython，.js 带 QuickJS，.java 走 javac\n\n");
-#else
+#elif BL_STAGE == 4
     printf("这一版管：.bl 自己编，.c 直通 gcc，.cpp 直通 g++，.py 带 CPython，.js 带 QuickJS，.java 走 javac\n\n");
+#else
+    printf("这一版管：\n");
+    printf("  自己编   .bl\n");
+    printf("  直通编译器 .c(gcc) .cpp(g++) .rs(rustc) .f90(gfortran) .asm(nasm+gcc)\n");
+    printf("  直通 SDK   .cs .vb .fs（dotnet）  .go（go build）\n");
+    printf("  打包运行时 .py（CPython） .js（QuickJS） .java（javac）\n");
+    printf("  网页应用   .html（Edge 内核外壳）\n\n");
 #endif
     printf("用法：\n");
     printf("  blc 程序.bl            直接生成 程序.exe\n");
@@ -142,6 +149,14 @@ static void usage(void) {
     printf("  blc 程序.bl -c         只生成 C 源码\n");
     printf("  blc 程序.bl -o 输出名  指定输出文件名\n");
     printf("  blc 程序.bl --cc 路径  指定 gcc\n");
+#if BL_STAGE >= 5
+    printf("  blc 程序.rs            交给 rustc\n");
+    printf("  blc 程序.f90           交给 gfortran\n");
+    printf("  blc 程序.asm           nasm 汇编，再用 gcc 链接\n");
+    printf("  blc 程序.cs/.vb/.fs    交给 dotnet，出单文件 exe（目标机要 .NET 8 运行时）\n");
+    printf("  blc 程序.go            交给 go build\n");
+    printf("  blc 程序.html          套 Web 外壳，双击是个无地址栏窗口\n");
+#endif
 #if BL_STAGE >= 3
     printf("  blc 程序.java --javac 路径  指定 javac\n");
 #endif

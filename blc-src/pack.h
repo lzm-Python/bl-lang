@@ -6,6 +6,7 @@
 #define PK_JS 1
 #define PK_JAVA_SYS 2
 #define PK_JAVA_BUNDLE 3
+#define PK_HTML 4
 
 /* 把 self（就是 blc.exe）复制成 out，再追加 names/paths 这些文件。
  * 返回 0 成功。 */

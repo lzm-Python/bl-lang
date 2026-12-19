@@ -297,6 +297,66 @@ static const WCHAR *kw_java[] = {
     L"catch", L"finally", L"throw", L"throws", L"import", L"package", L"this",
     L"super", L"null", L"true", L"false", L"abstract", NULL
 };
+static const WCHAR *kw_rs[] = {
+    L"fn", L"let", L"mut", L"const", L"static", L"struct", L"enum", L"trait",
+    L"impl", L"use", L"mod", L"pub", L"crate", L"self", L"Self", L"super", L"match",
+    L"if", L"else", L"loop", L"while", L"for", L"in", L"return", L"break", L"continue",
+    L"move", L"ref", L"as", L"where", L"dyn", L"async", L"await", L"unsafe", L"true",
+    L"false", L"Some", L"None", L"Ok", L"Err", L"String", L"Vec", L"println", NULL
+};
+static const WCHAR *kw_go[] = {
+    L"package", L"import", L"func", L"var", L"const", L"type", L"struct", L"interface",
+    L"map", L"chan", L"go", L"defer", L"select", L"switch", L"case", L"default",
+    L"if", L"else", L"for", L"range", L"return", L"break", L"continue", L"goto",
+    L"fallthrough", L"nil", L"true", L"false", L"string", L"int", L"int64", L"byte",
+    L"rune", L"float64", L"bool", L"error", L"fmt", L"make", L"append", NULL
+};
+static const WCHAR *kw_cs[] = {
+    L"using", L"namespace", L"class", L"struct", L"interface", L"enum", L"public",
+    L"private", L"protected", L"internal", L"static", L"readonly", L"const", L"void",
+    L"int", L"long", L"double", L"float", L"decimal", L"string", L"bool", L"char",
+    L"object", L"var", L"new", L"return", L"if", L"else", L"for", L"foreach", L"while",
+    L"do", L"switch", L"case", L"default", L"break", L"continue", L"try", L"catch",
+    L"finally", L"throw", L"async", L"await", L"null", L"true", L"false", L"this",
+    L"base", L"override", L"virtual", L"abstract", L"in", L"out", L"ref", NULL
+};
+static const WCHAR *kw_fs[] = {
+    L"let", L"mutable", L"module", L"open", L"namespace", L"type", L"member", L"match",
+    L"with", L"function", L"fun", L"rec", L"if", L"then", L"else", L"elif", L"for",
+    L"to", L"downto", L"while", L"do", L"done", L"try", L"finally", L"raise", L"return",
+    L"yield", L"printfn", L"printf", L"sprintf", L"List", L"Array", L"Seq", L"Some",
+    L"None", L"true", L"false", L"null", NULL
+};
+static const WCHAR *kw_vb[] = {
+    L"Module", L"Sub", L"Function", L"Dim", L"As", L"Integer", L"Long", L"Double",
+    L"String", L"Boolean", L"If", L"Then", L"Else", L"ElseIf", L"End", L"For", L"To",
+    L"Next", L"While", L"Do", L"Loop", L"Return", L"Select", L"Case", L"Try", L"Catch",
+    L"Finally", L"Throw", L"New", L"Nothing", L"True", L"False", L"Console", L"Imports",
+    L"Namespace", L"Class", L"Public", L"Private", L"Shared", L"ByVal", L"ByRef", NULL
+};
+static const WCHAR *kw_ftn[] = {
+    L"program", L"end", L"integer", L"real", L"double", L"precision", L"character",
+    L"logical", L"complex", L"dimension", L"allocatable", L"subroutine", L"function",
+    L"module", L"contains", L"use", L"implicit", L"none", L"do", L"if", L"then", L"else",
+    L"elseif", L"endif", L"print", L"write", L"read", L"open", L"close", L"call",
+    L"return", L"stop", L"select", L"case", L"where", L"forall", L"intent", L"parameter",
+    L"save", L"data", L"common", L"external", L"interface", L"type", L"cycle", L"exit",
+    NULL
+};
+static const WCHAR *kw_asm[] = {
+    L"section", L"global", L"extern", L"default", L"rel", L"abs", L"bits", L"align",
+    L"db", L"dw", L"dd", L"dq", L"times", L"resb", L"resw", L"resd", L"resq", L"equ",
+    L"mov", L"lea", L"push", L"pop", L"add", L"sub", L"mul", L"imul", L"div", L"idiv",
+    L"inc", L"dec", L"and", L"or", L"xor", L"not", L"shl", L"shr", L"cmp", L"test",
+    L"jmp", L"je", L"jne", L"jg", L"jl", L"jge", L"jle", L"call", L"ret", L"nop",
+    L"syscall", L"int", L"byte", L"word", L"dword", L"qword", NULL
+};
+static const WCHAR *kw_web[] = {
+    L"html", L"head", L"body", L"title", L"meta", L"link", L"script", L"style",
+    L"div", L"span", L"p", L"a", L"img", L"ul", L"li", L"table", L"tr", L"td",
+    L"h1", L"h2", L"h3", L"button", L"input", L"form", L"canvas", L"class", L"id",
+    L"href", L"src", L"type", NULL
+};
 
 static int is_word(WCHAR c)
 {
@@ -331,7 +391,7 @@ static void fmt_sel(HWND ed, long a, long b, COLORREF col, int bold)
 static void highlight(int i)
 {
     HWND ed;
-    int len, lang;
+    int len, cstyle, hashcmt, squote, bang, semi, web;
     WCHAR *buf;
     GETTEXTLENGTHEX gtl;
     GETTEXTEX gt;
@@ -355,20 +415,43 @@ static void highlight(int i)
     SendMessageW(ed, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)buf);
 
     /* 语言判断 */
+    cstyle = 0; hashcmt = 0; squote = 0; bang = 0; semi = 0; web = 0;
     if (ext_is(g_doc[i].path, L".bl")) {
-        kw = kw_bl;
-    } else if (ext_is(g_doc[i].path, L".py")) {
-        kw = kw_py;
-    } else if (ext_is(g_doc[i].path, L".js")) {
-        kw = kw_js;
+        kw = kw_bl; hashcmt = 1;
+    } else if (ext_is(g_doc[i].path, L".py") || ext_is(g_doc[i].path, L".pyw")) {
+        kw = kw_py; hashcmt = 1;
+    } else if (ext_is(g_doc[i].path, L".js") || ext_is(g_doc[i].path, L".mjs")) {
+        kw = kw_js; cstyle = 1;
     } else if (ext_is(g_doc[i].path, L".java")) {
-        kw = kw_java;
+        kw = kw_java; cstyle = 1;
+    } else if (ext_is(g_doc[i].path, L".rs")) {
+        kw = kw_rs; cstyle = 1;
+    } else if (ext_is(g_doc[i].path, L".go")) {
+        kw = kw_go; cstyle = 1;
+    } else if (ext_is(g_doc[i].path, L".cs")) {
+        kw = kw_cs; cstyle = 1;
+    } else if (ext_is(g_doc[i].path, L".fs") || ext_is(g_doc[i].path, L".fsx")) {
+        kw = kw_fs; cstyle = 1;
+    } else if (ext_is(g_doc[i].path, L".vb")) {
+        kw = kw_vb; squote = 1;
+    } else if (ext_is(g_doc[i].path, L".f90") || ext_is(g_doc[i].path, L".f95") ||
+               ext_is(g_doc[i].path, L".f03") || ext_is(g_doc[i].path, L".f08") ||
+               ext_is(g_doc[i].path, L".f") || ext_is(g_doc[i].path, L".for") ||
+               ext_is(g_doc[i].path, L".ftn")) {
+        kw = kw_ftn; bang = 1;
+    } else if (ext_is(g_doc[i].path, L".asm")) {
+        kw = kw_asm; semi = 1;
+    } else if (ext_is(g_doc[i].path, L".html") || ext_is(g_doc[i].path, L".htm") ||
+               ext_is(g_doc[i].path, L".xhtml")) {
+        kw = kw_web; web = 1;
     } else {
-        kw = kw_c;
+        kw = kw_c; cstyle = 1;
     }
-    lang = ext_is(g_doc[i].path, L".cpp") || ext_is(g_doc[i].path, L".cc") ||
-           ext_is(g_doc[i].path, L".cxx") || ext_is(g_doc[i].path, L".h") ||
-           ext_is(g_doc[i].path, L".hpp");
+    if (ext_is(g_doc[i].path, L".cpp") || ext_is(g_doc[i].path, L".cc") ||
+        ext_is(g_doc[i].path, L".cxx") || ext_is(g_doc[i].path, L".h") ||
+        ext_is(g_doc[i].path, L".hpp")) {
+        cstyle = 1;
+    }
 
     SendMessageW(ed, WM_SETREDRAW, FALSE, 0);
     fmt_sel(ed, 0, len, C_TEXT, 0);
@@ -376,14 +459,14 @@ static void highlight(int i)
     while (p < len) {
         WCHAR c = buf[p];
         /* 行注释 */
-        if (c == L'/' && p + 1 < len && buf[p + 1] == L'/' && lang) {
+        if (c == L'/' && p + 1 < len && buf[p + 1] == L'/' && cstyle) {
             int s = p;
             while (p < len && buf[p] != L'\n') p++;
             fmt_sel(ed, s, p, K_CMT, 0);
             continue;
         }
         /* 块注释 */
-        if (c == L'/' && p + 1 < len && buf[p + 1] == L'*' && lang) {
+        if (c == L'/' && p + 1 < len && buf[p + 1] == L'*' && cstyle) {
             int s = p;
             p += 2;
             while (p + 1 < len && !(buf[p] == L'*' && buf[p + 1] == L'/')) p++;
@@ -391,15 +474,44 @@ static void highlight(int i)
             fmt_sel(ed, s, p, K_CMT, 0);
             continue;
         }
-        /* Python 注释 */
-        if (c == L'#' && (ext_is(g_doc[i].path, L".py") || ext_is(g_doc[i].path, L".bl"))) {
+        /* Python / B.L. 注释 */
+        if (c == L'#' && hashcmt) {
             int s = p;
             while (p < len && buf[p] != L'\n') p++;
             fmt_sel(ed, s, p, K_CMT, 0);
             continue;
         }
+        /* VB 的 ' 注释 */
+        if (c == L'\'' && squote) {
+            int s = p;
+            while (p < len && buf[p] != L'\n') p++;
+            fmt_sel(ed, s, p, K_CMT, 0);
+            continue;
+        }
+        /* Fortran 的 ! 注释 */
+        if (c == L'!' && bang) {
+            int s = p;
+            while (p < len && buf[p] != L'\n') p++;
+            fmt_sel(ed, s, p, K_CMT, 0);
+            continue;
+        }
+        /* 汇编的 ; 注释 */
+        if (c == L';' && semi) {
+            int s = p;
+            while (p < len && buf[p] != L'\n') p++;
+            fmt_sel(ed, s, p, K_CMT, 0);
+            continue;
+        }
+        /* HTML 标签整段上色 */
+        if (c == L'<' && web) {
+            int s = p;
+            while (p < len && buf[p] != L'\n' && buf[p] != L'>') p++;
+            if (p < len && buf[p] == L'>') p++;
+            fmt_sel(ed, s, p, K_KEY, 0);
+            continue;
+        }
         /* 预处理 */
-        if (c == L'#' && lang) {
+        if (c == L'#' && cstyle) {
             int s = p;
             while (p < len && buf[p] != L'\n') p++;
             fmt_sel(ed, s, p, K_PRE, 0);
@@ -579,11 +691,14 @@ static int save_doc(int i, int ask)
         gtl.flags = GTL_DEFAULT | GTL_PRECISE | GTL_NUMCHARS;
         gtl.codepage = 1200;
         len = (int)SendMessageW(g_doc[i].ed, EM_GETTEXTLENGTHEX, (WPARAM)&gtl, 0);
-        buf = (WCHAR *)malloc(((size_t)len + 2) * sizeof(WCHAR));
+        /* 按 CRLF 存盘时每个换行会多出一个字符，缓冲区要留足 */
+        buf = (WCHAR *)malloc(((size_t)len * 2 + 16) * sizeof(WCHAR));
         if (!buf) return 0;
         ZeroMemory(&gt, sizeof(gt));
-        gt.cb = (DWORD)((len + 1) * sizeof(WCHAR));
-        gt.flags = GT_DEFAULT;
+        gt.cb = (DWORD)(((size_t)len * 2 + 16) * sizeof(WCHAR));
+        /* GT_USECRLF：RichEdit 内部只存 CR，存盘必须让系统补成 CRLF，
+           不然 Go、YAML 这些较真的编译器会直接报错 */
+        gt.flags = GT_DEFAULT | GT_USECRLF;
         gt.codepage = 1200;
         SendMessageW(g_doc[i].ed, EM_GETTEXTEX, (WPARAM)&gt, (LPARAM)buf);
         if (ask) {
@@ -687,6 +802,12 @@ static void fill_tree_dir(HTREEITEM parent, const WCHAR *dir, int depth, int *co
                     _wcsicmp(dot, L".cxx") == 0 || _wcsicmp(dot, L".h") == 0 ||
                     _wcsicmp(dot, L".hpp") == 0 || _wcsicmp(dot, L".py") == 0 ||
                     _wcsicmp(dot, L".js") == 0 || _wcsicmp(dot, L".java") == 0 ||
+                    _wcsicmp(dot, L".rs") == 0 || _wcsicmp(dot, L".go") == 0 ||
+                    _wcsicmp(dot, L".cs") == 0 || _wcsicmp(dot, L".vb") == 0 ||
+                    _wcsicmp(dot, L".fs") == 0 || _wcsicmp(dot, L".asm") == 0 ||
+                    _wcsicmp(dot, L".f90") == 0 || _wcsicmp(dot, L".f95") == 0 ||
+                    _wcsicmp(dot, L".html") == 0 || _wcsicmp(dot, L".htm") == 0 ||
+                    _wcsicmp(dot, L".css") == 0 ||
                     _wcsicmp(dot, L".txt") == 0 || _wcsicmp(dot, L".md") == 0 ||
                     _wcsicmp(dot, L".json") == 0) ok = 1;
             }
@@ -1178,7 +1299,7 @@ static void draw_status(HDC dc, RECT *r)
         ln = lineidx + 1;
         col = pos - (int)SendMessageW(g_doc[i].ed, EM_LINEINDEX, lineidx, 0) + 1;
     }
-    wsprintfW(left, L"%s   BLC %s", g_busy ? L"编译中…" : L"就绪", L"0.9.0");
+    wsprintfW(left, L"%s   BLC %s", g_busy ? L"编译中…" : L"就绪", L"0.10.0");
     SelectObject(dc, g_ui);
     TextOutW(dc, 10, r->bottom - STATUS_H + 3, left, (int)wcslen(left));
 
@@ -1303,7 +1424,7 @@ static void do_openfile(void)
     ZeroMemory(&ofn, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_hwnd;
-    ofn.lpstrFilter = L"B.L. 及源码\0*.bl;*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp;*.py;*.js;*.java\0"
+    ofn.lpstrFilter = L"B.L. 及源码\0*.bl;*.c;*.cpp;*.cc;*.cxx;*.h;*.hpp;*.py;*.js;*.java;*.rs;*.go;*.cs;*.vb;*.fs;*.asm;*.f90;*.f95;*.html;*.htm;*.css\0"
                       L"全部文件\0*.*\0";
     ofn.lpstrFile = file;
     ofn.nMaxFile = MAX_PATH;
@@ -1370,8 +1491,8 @@ static void on_command(int id)
         break;
     case IDM_ABOUT:
         MessageBoxW(g_hwnd,
-            L"BLC Studio 0.9.0\n\n"
-            L"blc 的图形前端。吃 .bl .c .cpp .py .js .java。\n"
+            L"BLC Studio 0.10.0\n\n"
+            L"blc 的图形前端。吃 .bl .c .cpp .py .js .java .rs .go .cs .vb .fs .asm .f90 .html。\n"
             L"Ctrl+B 编译，F5 运行，Ctrl+S 保存。\n"
             L"纯 Win32 + C99 手写，无第三方库。",
             L"关于", MB_OK | MB_ICONINFORMATION);
@@ -1783,6 +1904,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, LPWSTR cmdline, int show)
     }
     return 0;
 }
+
 
 
 
