@@ -58,7 +58,7 @@ static int balanced(const char *s) {
 }
 
 static void usage(void) {
-    printf("B.L. %s  一门比 Python 还简单的小语言\n", BL_VERSION);
+    printf("B.L. %s（语言 %s）  一门比 Python 还简单的小语言\n", BL_VERSION, BL_LANG_VERSION);
     printf("用法：\n");
     printf("  bl 程序.bl         跑一个文件\n");
     printf("  bl                 进交互模式，输入 退出 结束\n");
@@ -74,7 +74,7 @@ static int repl(void) {
     int bn = 0;
     Env *e = bl_global();
 
-    printf("B.L. %s  交互模式，输入 退出 结束\n", BL_VERSION);
+    printf("B.L. %s（语言 %s）  交互模式，输入 退出 结束\n", BL_VERSION, BL_LANG_VERSION);
     for (;;) {
         printf("%s", bn > 0 ? "... " : "bl> ");
         fflush(stdout);
@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
     if (argc < 2) return repl();
 
     if (strcmp(argv[1], "-v") == 0 || strcmp(argv[1], "--version") == 0) {
-        printf("B.L. %s\n", BL_VERSION);
+        printf("B.L. %s（语言 %s）\n", BL_VERSION, BL_LANG_VERSION);
         return 0;
     }
 

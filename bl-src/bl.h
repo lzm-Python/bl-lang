@@ -1,5 +1,8 @@
 /* B.L. 语言公共头文件
  * 这里放所有数据结构定义和函数声明，五个 .c 文件都靠它对齐
+ *
+ * 1.0.0 之后语言本体单独走版本号：BL_LANG_VERSION
+ * 0.2 的重点是数据结构和内建函数对齐 Python 核心（不含第三方库）
  */
 
 #ifndef BL_H
@@ -10,7 +13,7 @@
 #include <string.h>
 #include <math.h>
 
-/* 版本按阶段切：
+/* 编译器版本按阶段切：
  * 1=0.6.0（只到 py）2=0.7.0（加 js）3=0.8.0（加 java）4=0.9.0（加 c++）
  * 5=0.10.0（加 rust/fortran/汇编/c#/vb/f#/go/html）6=1.0.0（收口版） */
 #ifndef BL_STAGE
@@ -31,11 +34,15 @@
 #define BL_VERSION "1.0.0"
 #endif
 
+/* 语言本体版本，跟编译器版本分开走 */
+#define BL_LANG_VERSION "0.2"
+
 /* ---------------- 值 ---------------- */
 
 typedef struct Value Value;
 typedef struct Str Str;
 typedef struct List List;
+typedef struct Dict Dict;
 typedef struct Func Func;
 typedef struct Native Native;
 typedef struct Env Env;
@@ -47,6 +54,7 @@ typedef enum {
     T_NUM,      /* 数字 */
     T_STR,      /* 字符串 */
     T_LIST,     /* 列表 */
+    T_DICT,     /* 字典 */
     T_FUNC,     /* 自己写的函数 */
     T_NATIVE    /* 内置函数 */
 } TTag;
@@ -62,21 +70,39 @@ struct List {
     Value *it;
 };
 
+/* 字典：键只能是数字或字符串，线性查，够用而且稳。
+ * 结构体定义放在 Value 后面，因为里面要装 Value 本身。 */
+typedef struct Pair Pair;
+
 struct Value {
     TTag t;
     union {
         double n;
         Str *s;
         List *l;
+        Dict *d;
         Func *f;
         Native *nat;
     } u;
 };
 
+struct Pair {
+    Value k;
+    Value v;
+};
+
+struct Dict {
+    int n;
+    int cap;
+    Pair *it;
+};
+
 struct Func {
     char *name;
-    int np;         /* 参数个数 */
+    int np;         /* 参数总个数 */
+    int nr;         /* 必须给的个数（有默认值的可以不传） */
     char **ps;      /* 参数名 */
+    Node **ds;      /* 默认值表达式，没默认值的填 NULL */
     Node *body;     /* 函数体，是个 N_BLOCK */
     Env *env;       /* 定义时所在的环境 */
 };
@@ -107,7 +133,7 @@ struct Env {
 
 typedef enum {
     N_NUM, N_STR, N_NULL, N_VAR,
-    N_LIST, N_UN, N_BIN, N_CALL, N_INDEX,
+    N_LIST, N_DICT, N_UN, N_BIN, N_CALL, N_INDEX, N_SLICE, N_METHOD,
     N_LET, N_SET, N_SETIDX, N_EXPR,
     N_IF, N_WHILE, N_FOR, N_FUNC,
     N_RETURN, N_BREAK, N_CONTINUE, N_BLOCK
@@ -115,19 +141,21 @@ typedef enum {
 
 /* 运算符编码 */
 enum {
-    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD,
+    OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD, OP_POW,
     OP_EQ, OP_NE, OP_LT, OP_LE, OP_GT, OP_GE,
-    OP_AND, OP_OR, OP_NEG, OP_NOT
+    OP_AND, OP_OR, OP_NEG, OP_NOT,
+    OP_IN, OP_NOTIN
 };
 
 struct Node {
     NKind k;
     int ln;         /* 行号，报错用 */
     double num;     /* N_NUM 的数字 */
-    char *name;     /* 变量名、字符串、函数名 */
+    char *name;     /* 变量名、字符串、函数名、方法名 */
+    char *name2;    /* for 双变量时的第二个名字 */
     int op;         /* 运算符 */
     Node *a, *b, *c;
-    Node **v;       /* 子节点数组 */
+    Node **v;       /* 子节点数组（列表元素、字典键值对、参数、默认值） */
     int n;
 };
 
@@ -135,8 +163,8 @@ struct Node {
 
 typedef enum {
     K_EOF, K_NL, K_NUM, K_STR, K_NAME,
-    K_OP, K_LP, K_RP, K_LB, K_RB, K_LC, K_RC,
-    K_COMMA, K_SEMI, K_ASSIGN,
+    K_OP, K_OPASSIGN, K_LP, K_RP, K_LB, K_RB, K_LC, K_RC,
+    K_COMMA, K_SEMI, K_ASSIGN, K_COLON, K_DOT,
     K_LET, K_FUNC, K_IF, K_ELSE, K_WHILE, K_FOR, K_IN,
     K_RETURN, K_BREAK, K_CONTINUE, K_TRUE, K_FALSE, K_NULL,
     K_AND, K_OR, K_NOT
@@ -176,6 +204,7 @@ Value mk_num(double d);
 Value mk_str(const char *p, int n);
 Value mk_cstr(const char *p);
 Value mk_list(void);
+Value mk_dict(void);
 Value mk_func(Func *f);
 Value mk_native(Native *nt);
 List *list_new(void);
@@ -187,6 +216,17 @@ int val_eq(Value a, Value b);
 const char *type_name_cn(Value v);
 Str *to_text(Value v, int quote);
 void print_value(FILE *f, Value v, int quote);
+
+/* 字典操作 */
+int dict_find(Dict *d, Value k);
+void dict_set(Dict *d, Value k, Value v);
+int dict_del(Dict *d, Value k);
+void dict_clear(Dict *d);
+
+/* UTF-8 小工具，几个文件都要用 */
+int u8len(unsigned char c);
+int u8count(const char *p, int n);
+int u8off(const char *p, int n, int ci);
 
 /* ---------------- 词法 ---------------- */
 

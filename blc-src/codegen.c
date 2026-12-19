@@ -139,7 +139,10 @@ static void scan(Node *n, int in_func) {
         return;
     }
     if (n->k == N_LET && !in_func) add_gv(n->name);
-    if (n->k == N_FOR && !in_func) add_gv(n->name);
+    if (n->k == N_FOR && !in_func) {
+        add_gv(n->name);
+        if (n->name2) add_gv(n->name2);
+    }
     scan(n->a, in_func);
     scan(n->b, in_func);
     scan(n->c, in_func);
@@ -161,12 +164,25 @@ static void scan_locals(Node *n, char ***arr, int *cnt) {
         return;
     }
     if (n->k == N_FOR) {
-        int j;
+        int j, has;
+        has = 0;
         for (j = 0; j < *cnt; j++)
-            if (strcmp((*arr)[j], n->name) == 0) goto body;
-        *arr = xrealloc(*arr, sizeof(char *) * (size_t)(*cnt + 1));
-        (*arr)[*cnt] = xstrdup2(n->name);
-        (*cnt)++;
+            if (strcmp((*arr)[j], n->name) == 0) has = 1;
+        if (!has) {
+            *arr = xrealloc(*arr, sizeof(char *) * (size_t)(*cnt + 1));
+            (*arr)[*cnt] = xstrdup2(n->name);
+            (*cnt)++;
+        }
+        if (n->name2) {
+            has = 0;
+            for (j = 0; j < *cnt; j++)
+                if (strcmp((*arr)[j], n->name2) == 0) has = 1;
+            if (!has) {
+                *arr = xrealloc(*arr, sizeof(char *) * (size_t)(*cnt + 1));
+                (*arr)[*cnt] = xstrdup2(n->name2);
+                (*cnt)++;
+            }
+        }
     }
 body:
     scan_locals(n->a, arr, cnt);
@@ -175,7 +191,7 @@ body:
     for (i = 0; i < n->n; i++) scan_locals(n->v[i], arr, cnt);
 }
 
-/* 内置函数名表，用来把 印/print 变成 bl_getnative(...) */
+/* 内置函数名表（0.2 已改成“找不到就交给运行时查”，这张表只留给老代码兼容） */
 static const char *NATS[] = {
     "印", "print", "读", "input", "长", "len", "范围", "range",
     "追加", "push", "弹出", "pop", "数", "num", "字", "str",
@@ -327,7 +343,7 @@ static void gstmt(Fx *f, Node *s) {
         break;
 
     case N_FOR: {
-        char seq[32], i[24], cnt[24], nm[512];
+        char seq[32], i[24], cnt[24], nm[512], nm2[512];
         gexpr(f, s->a, seq);
         tmpname(f, i);
         tmpname(f, cnt);
@@ -336,10 +352,23 @@ static void gstmt(Fx *f, Node *s) {
             err_set(ln, "循环变量 %s 在这里看不到", s->name);
             return;
         }
+        if (s->name2) {
+            if (f->inmain) addlive(f, s->name2);
+            if (!resolve(f, s->name2, nm2)) {
+                err_set(ln, "循环变量 %s 在这里看不到", s->name2);
+                return;
+            }
+        }
         bs(&f->body, "{\n");
         bf(&f->body, "int %s = 0, %s = bl_iter_count(%s, %d);\n", i, cnt, seq, ln);
         bf(&f->body, "for (; %s < %s; %s++) {\n", i, cnt, i);
-        bf(&f->body, "%s = bl_iter_at(%s, %s, %d);\n", nm, seq, i, ln);
+        if (s->name2) {
+            /* 双变量：列表是 序号/元素，字典是 键/值，字符串是 序号/字 */
+            bf(&f->body, "%s = bl_iter2_a(%s, %s, %d);\n", nm, seq, i, ln);
+            bf(&f->body, "%s = bl_iter2_b(%s, %s, %d);\n", nm2, seq, i, ln);
+        } else {
+            bf(&f->body, "%s = bl_iter_at(%s, %s, %d);\n", nm, seq, i, ln);
+        }
         f->loop++;
         gblock(f, s->b);
         f->loop--;
@@ -398,12 +427,15 @@ static const char *bop_name(int op) {
     case OP_MUL: return "BOP_MUL";
     case OP_DIV: return "BOP_DIV";
     case OP_MOD: return "BOP_MOD";
+    case OP_POW: return "BOP_POW";
     case OP_EQ: return "BOP_EQ";
     case OP_NE: return "BOP_NE";
     case OP_LT: return "BOP_LT";
     case OP_LE: return "BOP_LE";
     case OP_GT: return "BOP_GT";
     case OP_GE: return "BOP_GE";
+    case OP_IN: return "BOP_IN";
+    case OP_NOTIN: return "BOP_NOTIN";
     case OP_NEG: return "BOP_NEG";
     case OP_NOT: return "BOP_NOT";
     }
@@ -448,23 +480,57 @@ static void gexpr(Fx *f, Node *n, char *out) {
             snprintf(out, 512, "%s", nm);
             return;
         }
-        if (is_native(n->name)) {
-            tmpname(f, t);
-            bs(&f->body, "BVal ");
-            bs(&f->body, t);
-            bs(&f->body, " = bl_getnative(");
-            cstr(&f->body, n->name, (int)strlen(n->name));
-            bs(&f->body, ");\n");
-            snprintf(out, 512, "%s", t);
-            return;
+        /* 找不到就交给运行时当内置函数查，查不到再报“变量没定义” */
+        tmpname(f, t);
+        bs(&f->body, "BVal ");
+        bs(&f->body, t);
+        bs(&f->body, " = bl_getnative(");
+        cstr(&f->body, n->name, (int)strlen(n->name));
+        bs(&f->body, ");\n");
+        snprintf(out, 512, "%s", t);
+        break;
+    }
+
+    case N_DICT:
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_newdict();\n", t);
+        for (i = 0; i + 1 < n->n; i += 2) {
+            gexpr(f, n->v[i], a);
+            gexpr(f, n->v[i + 1], b2);
+            bf(&f->body, "bl_dict_set(%s, %s, %s);\n", t, a, b2);
         }
-        if (f->inmain)
-            err_set(n->ln, "变量 %s 还没定义，先用 let 定义", n->name);
-        else
-            err_set(n->ln,
-                    "变量 %s 在这里看不到。编译版只认全局变量、自己参数和自己函数里的局部变量，"
-                    "不支持闭包（嵌套函数拿不到外层的局部变量）", n->name);
-        snprintf(out, 512, "bl_null()");
+        snprintf(out, 512, "%s", t);
+        break;
+
+    case N_SLICE: {
+        char s1[512], s2[512];
+        gexpr(f, n->a, a);
+        if (n->b) gexpr(f, n->b, s1); else snprintf(s1, 512, "bl_null()");
+        if (n->c) gexpr(f, n->c, s2); else snprintf(s2, 512, "bl_null()");
+        tmpname(f, t);
+        bf(&f->body, "BVal %s = bl_slice(%s, %s, %s, %d);\n", t, a, s1, s2, n->ln);
+        snprintf(out, 512, "%s", t);
+        break;
+    }
+
+    case N_METHOD: {
+        char rv[512], av[24];
+        gexpr(f, n->a, rv);
+        tmpname(f, av);
+        bf(&f->body, "BVal %s[%d];\n", av, n->n ? n->n : 1);
+        for (i = 0; i < n->n; i++) {
+            gexpr(f, n->v[i], a);
+            bf(&f->body, "%s[%d] = %s;\n", av, i, a);
+        }
+        tmpname(f, t);
+        bs(&f->body, "BVal ");
+        bs(&f->body, t);
+        bs(&f->body, " = bl_method(");
+        bs(&f->body, rv);
+        bs(&f->body, ",");
+        cstr(&f->body, n->name, (int)strlen(n->name));
+        bf(&f->body, ", %s, %d, %d);\n", av, n->n, n->ln);
+        snprintf(out, 512, "%s", t);
         break;
     }
 
@@ -604,7 +670,23 @@ char *blc_gen(Node *prog) {
         for (k = 0; k < fn->n; k++) {
             char pm[400];
             mangle(fn->v[k]->name, pm, sizeof(pm));
-            bf(&funcs, "    BVal v_%s = a[%d];\n", pm, k);
+            if (fn->v[k]->a) {
+                /* 有默认值：先把默认表达式算出来，再按调用时给没给挑一个 */
+                Buf hold = f.body;
+                char dv[512];
+                memset(&f.body, 0, sizeof(f.body));
+                gexpr(&f, fn->v[k]->a, dv);
+                if (f.body.p && f.body.n > 0) {
+                    bgrow(&funcs, f.body.n);
+                    memcpy(funcs.p + funcs.n, f.body.p, (size_t)f.body.n);
+                    funcs.n += f.body.n;
+                    funcs.p[funcs.n] = 0;
+                }
+                f.body = hold;
+                bf(&funcs, "    BVal v_%s = (n > %d) ? a[%d] : %s;\n", pm, k, k, dv);
+            } else {
+                bf(&funcs, "    BVal v_%s = a[%d];\n", pm, k);
+            }
         }
         for (k = 0; k < f.nloc; k++) {
             char lm[400];

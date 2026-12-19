@@ -1,6 +1,9 @@
 /* B.L. 词法分析
  * 输入一段源码，输出一串词（token）
  * 汉字按 UTF-8 多字节处理：所有 >= 0x80 的字节都算标识符的一部分
+ *
+ * 语言 0.2 新增：冒号 :（字典、切片）、点 .（方法调用）、幂 **、
+ *               增强赋值 += -= *= /= %=（K_OPASSIGN，op 记着是哪种运算）
  */
 
 #include "bl.h"
@@ -12,7 +15,9 @@ static const struct {
     int op;
 } KW[] = {
     {"let", K_LET, 0},        {"设", K_LET, 0},
+    {"var", K_LET, 0},        {"变量", K_LET, 0},
     {"func", K_FUNC, 0},      {"函", K_FUNC, 0},
+    {"def", K_FUNC, 0},       {"定义", K_FUNC, 0},
     {"if", K_IF, 0},          {"若", K_IF, 0},
     {"else", K_ELSE, 0},      {"否", K_ELSE, 0},
     {"while", K_WHILE, 0},    {"当", K_WHILE, 0},
@@ -24,6 +29,7 @@ static const struct {
     {"true", K_TRUE, 0},      {"真", K_TRUE, 0},
     {"false", K_FALSE, 0},    {"假", K_FALSE, 0},
     {"null", K_NULL, 0},      {"空", K_NULL, 0},
+    {"None", K_NULL, 0},      {"nil", K_NULL, 0},
     {"and", K_AND, 0},        {"且", K_AND, 0},
     {"or", K_OR, 0},          {"或", K_OR, 0},
     {"not", K_NOT, 0},        {"非", K_NOT, 0},
@@ -114,6 +120,11 @@ Tok *tokens(const char *src, int *ntok) {
             while (i < n && s[i] != '\n') i = i + 1;
             continue;
         }
+        /* # 也当行注释，跟 Python 保持一致 */
+        if (c == '#') {
+            while (i < n && s[i] != '\n') i = i + 1;
+            continue;
+        }
         if (c == '/' && i + 1 < n && s[i + 1] == '*') {
             i = i + 2;
             while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) {
@@ -176,6 +187,7 @@ Tok *tokens(const char *src, int *ntok) {
                     else if (e == '\\') b[bn++] = '\\';
                     else if (e == '"') b[bn++] = '"';
                     else if (e == '\'') b[bn++] = '\'';
+                    else if (e == '0') b[bn++] = '\0';
                     else { b[bn++] = '\\'; b[bn++] = (char)e; }
                     i = i + 1;
                     continue;
@@ -216,6 +228,14 @@ Tok *tokens(const char *src, int *ntok) {
             continue;
         }
 
+        /* 三个字符的符号 **= */
+        if (i + 2 < n && s[i] == '*' && s[i + 1] == '*' && s[i + 2] == '=') {
+            add(&x, K_OPASSIGN, "**=", 0);
+            x.t[x.n - 1].op = OP_POW;
+            i += 3;
+            continue;
+        }
+
         /* 两个字符的符号 */
         if (i + 1 < n) {
             char a = (char)s[i];
@@ -226,6 +246,13 @@ Tok *tokens(const char *src, int *ntok) {
             if (a == '>' && b == '=') { add(&x, K_OP, ">=", 0); x.t[x.n - 1].op = OP_GE; i += 2; continue; }
             if (a == '&' && b == '&') { add(&x, K_AND, "&&", 0); i += 2; continue; }
             if (a == '|' && b == '|') { add(&x, K_OR, "||", 0); i += 2; continue; }
+            if (a == '*' && b == '*') { add(&x, K_OP, "**", 0); x.t[x.n - 1].op = OP_POW; i += 2; continue; }
+            if (a == '+' && b == '=') { add(&x, K_OPASSIGN, "+=", 0); x.t[x.n - 1].op = OP_ADD; i += 2; continue; }
+            if (a == '-' && b == '=') { add(&x, K_OPASSIGN, "-=", 0); x.t[x.n - 1].op = OP_SUB; i += 2; continue; }
+            if (a == '*' && b == '=') { add(&x, K_OPASSIGN, "*=", 0); x.t[x.n - 1].op = OP_MUL; i += 2; continue; }
+            if (a == '/' && b == '=') { add(&x, K_OPASSIGN, "/=", 0); x.t[x.n - 1].op = OP_DIV; i += 2; continue; }
+            if (a == '%' && b == '=') { add(&x, K_OPASSIGN, "%=", 0); x.t[x.n - 1].op = OP_MOD; i += 2; continue; }
+            if (a == '-' && b == '>') { add(&x, K_DOT, "->", 0); i += 2; continue; }
         }
 
         /* 一个字符的符号 */
@@ -247,6 +274,8 @@ Tok *tokens(const char *src, int *ntok) {
         case '}': add(&x, K_RC, "}", 0); i++; break;
         case ',': add(&x, K_COMMA, ",", 0); i++; break;
         case ';': add(&x, K_SEMI, ";", 0); i++; break;
+        case ':': add(&x, K_COLON, ":", 0); i++; break;
+        case '.': add(&x, K_DOT, ".", 0); i++; break;
         default:
             err_set(x.ln, "看不懂的字符 %c", c);
             break;

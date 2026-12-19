@@ -1,5 +1,6 @@
 /* B.L. 值系统
  * 负责：内存分配、值的构造、打印、相等判断、真假判断、类型名
+ * 语言 0.2 加了字典（键只能是数字或字符串），以及全项目共用的 UTF-8 小工具
  */
 
 #include "bl.h"
@@ -48,6 +49,34 @@ char *xstrdup2(const char *p) {
     char *q = xmalloc(n + 1);
     memcpy(q, p, n + 1);
     return q;
+}
+
+/* ---------------- UTF-8 ---------------- */
+
+int u8len(unsigned char c) {
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+
+int u8count(const char *p, int n) {
+    int i = 0, c = 0;
+    while (i < n) {
+        i += u8len((unsigned char)p[i]);
+        c++;
+    }
+    return c;
+}
+
+int u8off(const char *p, int n, int ci) {
+    int i = 0, c = 0;
+    while (i < n && c < ci) {
+        i += u8len((unsigned char)p[i]);
+        c++;
+    }
+    return i;
 }
 
 /* ---------------- 构造 ---------------- */
@@ -101,6 +130,17 @@ Value mk_list(void) {
     return v;
 }
 
+Value mk_dict(void) {
+    Value v;
+    Dict *d = xmalloc(sizeof(Dict));
+    d->n = 0;
+    d->cap = 4;
+    d->it = xmalloc(sizeof(Pair) * d->cap);
+    v.t = T_DICT;
+    v.u.d = d;
+    return v;
+}
+
 void list_push(List *l, Value v) {
     if (l->n == l->cap) {
         l->cap = l->cap * 2;
@@ -108,6 +148,43 @@ void list_push(List *l, Value v) {
     }
     l->it[l->n] = v;
     l->n = l->n + 1;
+}
+
+/* ---------------- 字典 ---------------- */
+
+/* 找键，返回下标，没有返回 -1。键只认数字和字符串 */
+int dict_find(Dict *d, Value k) {
+    int i;
+    for (i = 0; i < d->n; i++)
+        if (val_eq(d->it[i].k, k)) return i;
+    return -1;
+}
+
+void dict_set(Dict *d, Value k, Value v) {
+    int i = dict_find(d, k);
+    if (i >= 0) {
+        d->it[i].v = v;
+        return;
+    }
+    if (d->n == d->cap) {
+        d->cap = d->cap * 2;
+        d->it = xrealloc(d->it, sizeof(Pair) * d->cap);
+    }
+    d->it[d->n].k = k;
+    d->it[d->n].v = v;
+    d->n = d->n + 1;
+}
+
+int dict_del(Dict *d, Value k) {
+    int i = dict_find(d, k);
+    if (i < 0) return 0;
+    memmove(&d->it[i], &d->it[i + 1], sizeof(Pair) * (size_t)(d->n - i - 1));
+    d->n = d->n - 1;
+    return 1;
+}
+
+void dict_clear(Dict *d) {
+    d->n = 0;
 }
 
 Value mk_func(Func *f) {
@@ -134,12 +211,13 @@ double as_num(Value v) {
     return v.u.n;
 }
 
-/* 真假：0、空串、空列表、空 都是假 */
+/* 真假：0、空串、空列表、空字典、空 都是假 */
 int truth(Value v) {
     if (v.t == T_NULL) return 0;
     if (v.t == T_NUM) return v.u.n != 0;
     if (v.t == T_STR) return v.u.s->n > 0;
     if (v.t == T_LIST) return v.u.l->n > 0;
+    if (v.t == T_DICT) return v.u.d->n > 0;
     return 1;
 }
 
@@ -159,6 +237,15 @@ int val_eq(Value a, Value b) {
             if (!val_eq(a.u.l->it[i], b.u.l->it[i])) return 0;
         return 1;
     }
+    case T_DICT: {
+        int i;
+        if (a.u.d->n != b.u.d->n) return 0;
+        for (i = 0; i < a.u.d->n; i++) {
+            int j = dict_find(b.u.d, a.u.d->it[i].k);
+            if (j < 0 || !val_eq(a.u.d->it[i].v, b.u.d->it[j].v)) return 0;
+        }
+        return 1;
+    }
     case T_FUNC:
         return a.u.f == b.u.f;
     case T_NATIVE:
@@ -173,6 +260,7 @@ const char *type_name_cn(Value v) {
     case T_NUM:    return "数字";
     case T_STR:    return "字符串";
     case T_LIST:   return "列表";
+    case T_DICT:   return "字典";
     case T_FUNC:   return "函数";
     case T_NATIVE: return "函数";
     }
@@ -249,6 +337,19 @@ Str *to_text(Value v, int quote) {
             bput(&b, s->p, s->n);
         }
         bputc(&b, ']');
+        break;
+    case T_DICT:
+        bputc(&b, '{');
+        for (i = 0; i < v.u.d->n; i++) {
+            Str *ks, *vs;
+            if (i > 0) bputs(&b, ", ");
+            ks = to_text(v.u.d->it[i].k, 1);
+            bput(&b, ks->p, ks->n);
+            bputs(&b, ": ");
+            vs = to_text(v.u.d->it[i].v, 1);
+            bput(&b, vs->p, vs->n);
+        }
+        bputc(&b, '}');
         break;
     case T_FUNC:
         bputs(&b, "<函数 ");

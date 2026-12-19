@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
             usage();
             return 0;
         } else if (strcmp(argv[i], "-v") == 0) {
-            printf("blc %s\n", BL_VERSION);
+            printf("blc %s（语言 %s）\n", BL_VERSION, BL_LANG_VERSION);
             return 0;
         } else if (strcmp(argv[i], "-c") == 0) {
             only_c = 1;
@@ -376,4 +376,5 @@ int main(int argc, char **argv) {
     if (g_tmpdir[0]) { remove(cfile); RemoveDirectoryA(g_tmpdir); }
     return 0;
 }
+
 
