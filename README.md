@@ -112,3 +112,22 @@ tools\               图标脚本、三档构建脚本
 - 解包缓存放在 `%LOCALAPPDATA%\BL\cache`，删掉不影响使用，下次重新解。
 - 杀软偶尔会对"自己复制自己 + 尾部追加数据"这种结构报一下，属误报。
 - 只有 Windows 64 位。
+
+## 0.10.0 支持的语言
+
+| 扩展名 | 怎么处理 | 产物 |
+| --- | --- | --- |
+| .bl | B.L. 自己编成 C 再交给 gcc | 独立 exe |
+| .c | 直通 gcc -static | 独立 exe |
+| .cpp .cc .cxx | 直通 g++ -std=c++17 -static | 独立 exe |
+| .rs | 直通 rustc -O | 独立 exe |
+| .f90 .f95 .f03 .f08 .f .for .ftn | 直通 gfortran -O2 -static | 独立 exe |
+| .asm | nasm -f win64 出 .o，再 gcc 链接 | 独立 exe |
+| .cs .vb .fs | 现场造最小工程，dotnet publish 单文件 | 单 exe，目标机要 .NET 8 运行时 |
+| .go | 直通 go build -ldflags "-s -w" | 独立 exe |
+| .py | CPython 3.13 打进 exe | 单 exe，约 11 MB |
+| .js | QuickJS 链在 exe 本体里 | 单 exe |
+| .java | javac 编 class 再打包，加 -b 连 JRE 一起 | 单 exe，不加 -b 需 JDK 11+ |
+| .html .htm | 套 Web 外壳（blhtml.exe），用系统 Edge 应用模式 | 单 exe，无地址栏窗口 |
+
+工具链找不到时会直接提示该装什么，不会静默失败。
