@@ -136,13 +136,21 @@ static int repl(void) {
             /* .lang ja / .langs：交互模式里换写法 */
             if (strncmp(t, ".lang", 5) == 0) {
                 char *a = t + 5;
+                int n;
                 while (*a == ' ' || *a == '\t') a++;
-                if (*a == '\r' || *a == '\n' || *a == 0) {
+                n = (int)strcspn(a, " \t\r\n");
+                if (n == 0) {
                     printf("现在默认：%s\n", bl_lang_default_name());
-                } else if (bl_lang_set(a) == 0) {
-                    printf("换成：%s（从下一行起生效）\n", bl_lang_default_name());
+                } else if (n < 32) {
+                    char code[32];
+                    memcpy(code, a, (size_t)n);
+                    code[n] = 0;
+                    if (bl_lang_set(code) == 0)
+                        printf("换成：%s（从下一行起生效）\n", bl_lang_default_name());
+                    else
+                        printf("没有这门：%s（.langs 看清单）\n", code);
                 } else {
-                    printf("没有这门：%.*s（.langs 看清单）\n", (int)strcspn(a, "\r\n"), a);
+                    printf("语言代号太长了\n");
                 }
                 continue;
             }

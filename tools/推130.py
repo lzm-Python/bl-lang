@@ -164,6 +164,10 @@ def main():
             rel = req("GET", "%s/repos/%s/%s/releases/tags/%s" % (API, OWNER, REPO, TAG))
         print("Release", rel["id"], rel["html_url"])
         name = os.path.basename(ZIP)
+        for a in rel.get("assets", []):
+            if a["name"] == name:
+                req("DELETE", "%s/repos/%s/%s/releases/assets/%d" % (API, OWNER, REPO, a["id"]))
+                print("旧资产删了", a["id"])
         data = open(ZIP, "rb").read()
         up = "https://uploads.github.com/repos/%s/%s/releases/%d/assets?name=%s" % (OWNER, REPO, rel["id"], name)
         try:
