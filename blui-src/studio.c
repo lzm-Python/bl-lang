@@ -263,7 +263,10 @@ static void fill_ln(int i)
 
 static const WCHAR *kw_bl[] = {
     L"让", L"印", L"如果", L"否则", L"当", L"对", L"在", L"函数", L"返回",
-    L"真", L"假", L"空", L"且", L"或", L"不", L"中断", L"继续", L"输入", NULL
+    L"真", L"假", L"空", L"且", L"或", L"不", L"中断", L"继续", L"输入",
+    L"let", L"def", L"var", L"func", L"if", L"elif", L"else", L"while", L"for",
+    L"in", L"return", L"break", L"continue", L"and", L"or", L"not",
+    L"true", L"false", L"null", L"None", L"nil", NULL
 };
 static const WCHAR *kw_c[] = {
     L"int", L"char", L"float", L"double", L"void", L"long", L"short", L"unsigned",
@@ -1299,7 +1302,7 @@ static void draw_status(HDC dc, RECT *r)
         ln = lineidx + 1;
         col = pos - (int)SendMessageW(g_doc[i].ed, EM_LINEINDEX, lineidx, 0) + 1;
     }
-    wsprintfW(left, L"%s   BLC %s", g_busy ? L"编译中…" : L"就绪", L"1.0.0");
+    wsprintfW(left, L"%s   BLC %s", g_busy ? L"编译中…" : L"就绪", L"1.1.0");
     SelectObject(dc, g_ui);
     TextOutW(dc, 10, r->bottom - STATUS_H + 3, left, (int)wcslen(left));
 
@@ -1491,7 +1494,7 @@ static void on_command(int id)
         break;
     case IDM_ABOUT:
         MessageBoxW(g_hwnd,
-            L"BLC Studio 1.0.0\n\n"
+            L"BLC Studio 1.1.0\n\n"
             L"blc 的图形前端。吃 .bl .c .cpp .py .js .java .rs .go .cs .vb .fs .asm .f90 .html。\n"
             L"Ctrl+B 编译，F5 运行，Ctrl+S 保存。\n"
             L"纯 Win32 + C99 手写，无第三方库。",

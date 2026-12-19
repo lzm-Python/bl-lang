@@ -15,7 +15,8 @@
 
 /* 编译器版本按阶段切：
  * 1=0.6.0（只到 py）2=0.7.0（加 js）3=0.8.0（加 java）4=0.9.0（加 c++）
- * 5=0.10.0（加 rust/fortran/汇编/c#/vb/f#/go/html）6=1.0.0（收口版） */
+ * 5=0.10.0（加 rust/fortran/汇编/c#/vb/f#/go/html）6=1.0.0（收口版）
+ * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数） */
 #ifndef BL_STAGE
 #define BL_STAGE 3
 #endif
@@ -30,8 +31,10 @@
 #define BL_VERSION "0.9.0"
 #elif BL_STAGE == 5
 #define BL_VERSION "0.10.0"
-#else
+#elif BL_STAGE == 6
 #define BL_VERSION "1.0.0"
+#else
+#define BL_VERSION "1.1.0"
 #endif
 
 /* 语言本体版本，跟编译器版本分开走 */

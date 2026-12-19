@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""把项目目录里的全部源码/文档推到 lzm-Python/bl-lang（走 api.github.com，不用 git 协议）。
+"""把项目目录里的全部源码/文档推到 lzm-Python/quiddre-blc（走 api.github.com，不用 git 协议）。
 规则：跳过构建产物与二进制，整棵树对齐本地（远端多余文件会被删掉）。
 """
 import base64, json, os, sys, time, urllib.request
 
 ROOT = r"C:\Users\Administrator\Doubao\chats\2026-12-07\new-chat-2"
-OWNER, REPO = "lzm-Python", "bl-lang"
+OWNER, REPO = "lzm-Python", "quiddre-blc"
 TOKEN = os.environ.get("BL_GH_TOKEN") or ""
 SKIP_DIRS = {"out", "dist", "__pycache__", ".gitrepo", ".gitrepo9", ".gitrepo10",
              "runtime", "system", ".skills", ".git"}
