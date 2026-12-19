@@ -16,7 +16,8 @@
 /* 编译器版本按阶段切：
  * 1=0.6.0（只到 py）2=0.7.0（加 js）3=0.8.0（加 java）4=0.9.0（加 c++）
  * 5=0.10.0（加 rust/fortran/汇编/c#/vb/f#/go/html）6=1.0.0（收口版）
- * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常） */
+ * 7=1.1.0（语言 0.2：字典/切片/方法/50 内建函数）8=1.2.0（语言 0.3：文件读写 + 异常）
+ * 9=1.3.0（语言 0.4：十种语言的写法） */
 #ifndef BL_STAGE
 #define BL_STAGE 3
 #endif
@@ -35,12 +36,14 @@
 #define BL_VERSION "1.0.0"
 #elif BL_STAGE == 7
 #define BL_VERSION "1.1.0"
-#else
+#elif BL_STAGE == 8
 #define BL_VERSION "1.2.0"
+#else
+#define BL_VERSION "1.3.0"
 #endif
 
 /* 语言本体版本，跟编译器版本分开走 */
-#define BL_LANG_VERSION "0.3"
+#define BL_LANG_VERSION "0.4"
 
 /* ---------------- 值 ---------------- */
 
@@ -238,6 +241,17 @@ int u8off(const char *p, int n, int ci);
 /* ---------------- 词法 ---------------- */
 
 Tok *tokens(const char *src, int *ntok);
+
+/* ---------------- 多语言写法 ---------------- */
+
+int bl_lang_count(void);
+const char *bl_lang_code(int i);
+const char *bl_lang_name(int i);
+int bl_lang_index(const char *s);          /* 语言代号/名字 -> 编号，-1 全部，-4 不认得 */
+int bl_lang_set(const char *s);            /* 设默认语言，成功 0，不认得 -1 */
+int bl_lang_default(void);                 /* 当前默认：0 中英，2..9 某门，-1 全部 */
+const char *bl_lang_default_name(void);
+void bl_lang_report(FILE *f, int idx);     /* 打一门语言的关键字表和内置函数表 */
 
 /* ---------------- 语法 ---------------- */
 

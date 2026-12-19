@@ -1,0 +1,16 @@
+#!es
+// Versión española
+sea datos = [3, 1, 2]
+sea total = 0
+para x en datos { total += x }
+imprimir("sum =", total)
+función doblar(n) { devolver n * 2 }
+imprimir(doblar(5))
+sea tabla = {"a": 1}
+imprimir(claves(tabla))
+imprimir(mayúscula("abc"))
+imprimir(rango(3))
+sea i = 0
+mientras i < 3 { i += 1 }
+imprimir(i)
+intentar { lanzar("boom") } capturar err { imprimir("caught", err) }

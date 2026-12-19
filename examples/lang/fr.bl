@@ -1,0 +1,16 @@
+#!fr
+// Version française
+soit données = [3, 1, 2]
+soit total = 0
+pour x dans données { total += x }
+afficher("sum =", total)
+fonction doubler(n) { retourner n * 2 }
+afficher(doubler(5))
+soit table = {"a": 1}
+afficher(clés(table))
+afficher(majuscule("abc"))
+afficher(plage(3))
+soit i = 0
+tantque i < 3 { i += 1 }
+afficher(i)
+essayer { lancer("boom") } attraper err { afficher("caught", err) }

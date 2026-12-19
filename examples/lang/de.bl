@@ -1,0 +1,16 @@
+#!de
+// Deutsche Fassung
+sei daten = [3, 1, 2]
+sei gesamt = 0
+für x in daten { gesamt += x }
+drucke("sum =", gesamt)
+funktion doppelt(n) { zurück n * 2 }
+drucke(doppelt(5))
+sei tabelle = {"a": 1}
+drucke(schlüssel(tabelle))
+drucke(groß("abc"))
+drucke(bereich(3))
+sei i = 0
+solange i < 3 { i += 1 }
+drucke(i)
+versuchen { werfen("boom") } fangen err { drucke("caught", err) }

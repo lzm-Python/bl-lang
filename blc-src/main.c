@@ -10,6 +10,28 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <shellapi.h>
+
+/* 命令行参数按 UTF-16 取回来再转 UTF-8，省得中文文件名、中文代码在 936 代码页下变乱码 */
+static char **utf8_argv(int *argc) {
+    int n = 0;
+    LPWSTR *w = CommandLineToArgvW(GetCommandLineW(), &n);
+    char **v;
+    int i;
+    if (!w || n <= 0) return NULL;
+    v = (char **)xmalloc(sizeof(char *) * (size_t)(n + 1));
+    for (i = 0; i < n; i++) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, w[i], -1, NULL, 0, NULL, NULL);
+        char *s = xmalloc((size_t)(len > 0 ? len : 1));
+        if (len > 0) WideCharToMultiByte(CP_UTF8, 0, w[i], -1, s, len, NULL, NULL);
+        else s[0] = 0;
+        v[i] = s;
+    }
+    v[n] = NULL;
+    LocalFree(w);
+    *argc = n;
+    return v;
+}
 #endif
 
 /* 代码生成，实现在 codegen.c */
@@ -131,6 +153,9 @@ static void usage(void) {
     printf("  直通 SDK   .cs .vb .fs（dotnet）  .go（go build）\n");
     printf("  打包运行时 .py（CPython） .js（QuickJS） .java（javac）\n");
     printf("  网页应用   .html（Edge 内核外壳）\n\n");
+    printf("关键字和内置函数支持十种写法：中文 English 日本語 한국어 Русский Français\n");
+    printf("Deutsch Español Português العربية。源文件第一行写 #!ja 之类就切过去，\n");
+    printf("不写就是中英混着用。bl -langs 看清单，bl -kw ja 看日语对照表。\n\n");
 #endif
     printf("用法：\n");
     printf("  blc 程序.bl            直接生成 程序.exe\n");
@@ -183,6 +208,10 @@ int main(int argc, char **argv) {
 
 #ifdef _WIN32
     SetConsoleOutputCP(65001);
+    {
+        char **wv = utf8_argv(&argc);
+        if (wv) argv = wv;
+    }
 #endif
 
     /* 先看自己是不是被打成应用了：尾巴里有尾标就直接跑，不进编译器流程 */

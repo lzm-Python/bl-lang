@@ -1,9 +1,12 @@
 /*.exe
 /*.o
 /*.obj
+*.zip
 /out/
 /dist/
 /.gitrepo/
+/.gitrepo9/
+/.gitrepo10/
 /runtime/py3139/
 /runtime/jre21/
 /examples/*.exe

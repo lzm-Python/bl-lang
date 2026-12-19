@@ -1,0 +1,16 @@
+#!pt
+// Versão portuguesa
+seja dados = [3, 1, 2]
+seja total = 0
+para x em dados { total += x }
+imprimir("sum =", total)
+função dobrar(n) { retornar n * 2 }
+imprimir(dobrar(5))
+seja tabela = {"a": 1}
+imprimir(chaves(tabela))
+imprimir(maiúscula("abc"))
+imprimir(intervalo(3))
+seja i = 0
+enquanto i < 3 { i += 1 }
+imprimir(i)
+tentar { lançar("boom") } pegar err { imprimir("caught", err) }
